@@ -223,16 +223,44 @@ class Phone:
                 if payload["kind"] == "learn" and item.card.due > 1_000_000_000:
                     payload["due_at"] = item.card.due * 1000
                 cards.append(payload)
-        day_start = (self.col.sched.day_cutoff - 86400) * 1000
+        # Learning cards that Anki holds back for now, so that they do not turn up unexplained.
+        later = [None, 0]
+        if deck is not None:
+            shown = ids2str([c["id"] for c in cards])
+            later = self.col.db.first(
+                f"select min(due), count() from cards where queue = 1 and did in {dids} and id not in {shown} and due < ?",
+                self.col.sched.day_cutoff,
+            )
         return {
+            **self.progress(),
+            "later": {"at": (later[0] or 0) * 1000, "count": later[1]},
             "sync": state,
             "deck": str(deck) if deck is not None else None,
             "decks": decks,
             "cards": cards,
             "styles": styles,
             "new_left": new_left,
-            "done_today": self.col.db.scalar("select count() from revlog where id > ? and type < 4", day_start),
             "fetched_at": int(time.time() * 1000),
+        }
+
+    def progress(self) -> dict:
+        ends = self.col.sched.day_cutoff
+        rows = self.col.db.all(  # one row per day with reviews, 0 = today
+            "select (? - id / 1000) / 86400 as ago, count() from revlog where type < 4 group by ago order by ago", ends - 1
+        )
+        days = dict(rows)
+        streak, ago = 0, 0 if days.get(0) else 1  # today still counts as open until it ends
+        while days.get(ago):
+            streak, ago = streak + 1, ago + 1
+        return {
+            "day_ends": ends * 1000,
+            "done_today": days.get(0, 0),
+            "new_today": self.col.db.scalar(
+                "select count() from (select min(id) as first from revlog where type < 4 group by cid) where first >= ?",
+                (ends - 86400) * 1000,
+            ),
+            "week": [days.get(ago, 0) for ago in range(6, -1, -1)],
+            "streak": streak,
         }
 
     def card(self, cid: int, states=None) -> dict:
@@ -351,8 +379,11 @@ class Phone:
             raise ValueError("bad rating")
         now = int(time.time() * 1000)
         at = max(min(int(op["at"]), now), now - 30 * 86_400_000)
-        if self.col.db.scalar("select queue from cards where id = ?", cid) is None:
+        row = self.col.db.first("select queue, due from cards where id = ?", cid)
+        if row is None:
             return {"status": "missing"}
+        if op.get("kind") == "learn" and row[0] == 2 and row[1] > self.col.sched.today:
+            return {"status": "superseded"}  # the phone showed a learning step that is already finished
         latest = self.col.db.scalar("select max(id) from revlog where cid = ?", cid)
         if latest and latest >= at:
             return {"status": "superseded"}  # reviewed later somewhere else
@@ -467,7 +498,11 @@ async def get_batch(request: Request) -> Response:
     limit = min(int(request.query_params.get("limit", 100)), 300)
     phone = request.app.state.phone
     batch = await on_worker(request, phone.batch, int(deck) if deck.isdigit() else None, limit)
-    return JSONResponse({**batch, "version": request.app.state.version})
+    running, state = request.query_params.get("app", "")[:12], request.app.state
+    if running != state.seen_version:  # tells a phone stuck on an old version from a real bug
+        log.info("a phone runs version %r, current is %r", running, state.version)
+        state.seen_version = running
+    return JSONResponse({**batch, "version": state.version})
 
 
 @guarded
@@ -561,6 +596,7 @@ async def lifespan(app: Starlette):
     conf = json.loads((DATA / "secrets.json").read_text())
     app.state.conf = conf
     app.state.page, app.state.version = build_page()
+    app.state.seen_version = None
     app.state.pool = pool = ThreadPoolExecutor(1)
     server = start_sync_server(conf)
     loop = asyncio.get_running_loop()

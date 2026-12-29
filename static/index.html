@@ -23,9 +23,51 @@
   <p id="login-error" class="error" role="alert"></p>
 </form>
 
+<div id="home" class="screen" hidden>
+  <div id="scroll">
+    <header>
+      <h1>背单词</h1>
+      <button id="refresh" class="quiet">刷新</button>
+    </header>
+    <p id="status" role="status"></p>
+
+    <section aria-label="今天">
+      <h2 id="headline"></h2>
+      <p id="later" hidden></p>
+      <dl id="stats">
+        <div><dt>今天复习</dt><dd id="s-done">–</dd></div>
+        <div><dt>今天新学</dt><dd id="s-new">–</dd></div>
+        <div><dt>连续天数</dt><dd id="s-streak">–</dd></div>
+      </dl>
+      <ol id="week" aria-label="最近 7 天的复习次数"></ol>
+    </section>
+
+    <section id="more" hidden>
+      <h3>今天多学几个新词</h3>
+      <div class="row">
+        <button class="secondary" data-count="10">+10 个</button>
+        <button class="secondary" data-count="20">+20 个</button>
+        <button class="secondary" data-count="50">+50 个</button>
+      </div>
+      <p id="more-note" role="status"></p>
+    </section>
+
+    <section id="deck-section">
+      <h3>背哪个牌组</h3>
+      <div id="decks" role="radiogroup" aria-label="牌组"></div>
+    </section>
+
+    <section>
+      <button id="home-add" class="secondary wide">查词 / 加生词</button>
+      <p id="version"></p>
+    </section>
+  </div>
+  <footer><button id="start" class="primary wide"></button></footer>
+</div>
+
 <div id="app" class="screen" hidden>
   <header>
-    <select id="deck" aria-label="选择牌组"></select>
+    <button id="go-home" class="quiet">‹ 首页</button>
     <span id="counts" aria-label="剩余：新词、学习中、复习"></span>
     <button id="undo" class="icon" aria-label="撤销上一张" disabled>↩</button>
     <button id="open-add" class="icon" aria-label="查词或加卡">＋</button>
@@ -35,16 +77,14 @@
   <main>
     <iframe id="card" title="卡片" sandbox="allow-scripts" hidden></iframe>
     <div id="done" class="center" hidden>
-      <h2 id="done-title"></h2>
-      <p id="done-text"></p>
-      <button id="more" class="primary" hidden>再来 10 个新词</button>
-      <button id="reload" class="secondary">再看一次</button>
+      <h2>这一组背完了</h2>
+      <p>正在取下一组…</p>
     </div>
   </main>
 
   <footer id="controls" hidden>
     <div class="tools">
-      <button id="known" class="quiet">早就会，别再出现</button>
+      <button id="known" class="quiet"></button>
       <button id="play" class="quiet">▶ 发音</button>
     </div>
     <button id="show" class="primary">显示答案</button>

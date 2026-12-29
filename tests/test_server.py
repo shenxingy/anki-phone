@@ -195,3 +195,32 @@ def test_forced_upload_from_the_desktop_keeps_a_backup(world):
     backups = world.data / "phone" / "backups"
     eventually(lambda: backups.exists() and list(backups.iterdir()))
     assert len(batch(client, world)["cards"]) == 8
+
+
+def test_a_finished_learning_step_is_not_answered_again(world):
+    phone = world.client()
+    card = phone.get(f"{world.url}/api/batch").json()["cards"][0]["id"]
+    op = {"type": "answer", "card": card, "took": 900}
+    now = int(time.time() * 1000)
+    ops = [
+        {**op, "uid": "a", "kind": "new", "rating": 2, "at": now - 9000},
+        {**op, "uid": "b", "kind": "learn", "rating": 2, "at": now - 6000},
+        {**op, "uid": "c", "kind": "learn", "rating": 2, "at": now - 3000},  # shown once too often
+    ]
+    results = phone.post(f"{world.url}/api/ops", json={"ops": ops}).json()["results"]
+    assert [r["status"] for r in results] == ["ok", "ok", "superseded"]
+
+
+def test_progress_counts_days_and_streak(world):
+    col = world.desktop
+    card = col.db.scalar("select id from cards limit 1")
+    ends = col.sched.day_cutoff
+    for ago, times in ((1, 3), (2, 1), (4, 2)):  # nothing yet today, a gap three days ago
+        for i in range(times):
+            stamp = (ends - ago * 86400 - 3600 * 5) * 1000 + i
+            col.db.execute("insert into revlog values (?, ?, -1, 3, 1, 1, 2500, 900, 1)", stamp, card)
+    col.set_config("touched", True)  # a bare insert does not mark the collection as changed
+    world.desktop_sync()
+    batch = world.client().get(f"{world.url}/api/batch").json()
+    assert batch["week"] == [0, 0, 2, 0, 1, 3, 0]
+    assert (batch["streak"], batch["done_today"], batch["new_today"]) == (2, 0, 0)

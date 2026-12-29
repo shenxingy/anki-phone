@@ -7,9 +7,11 @@ Self-hosted, no app store, no AnkiWeb account.
 - **Works offline.** Cards and audio are saved on the phone. Ratings are kept there with their original
   timestamps and handed in when the server is reachable again.
 - **Two-way sync with the desktop.** The desktop app syncs with your server through its normal Sync button.
+- **A home screen.** What is left today, the last seven days, your decks, when it last updated, and
+  10, 20 or 50 extra new cards for today whenever you want them.
 - **Look up and add words.** If a word is already in your deck, move it to the front of the new cards.
   If not, add a card on the spot.
-- **"I already know this."** One tap suspends a card. A mis-tap can be undone for a few seconds.
+- **"I already know this."** One tap suspends a card, and a new one takes its place. A mis-tap can be undone for a few seconds.
 
 The interface is in Chinese for now.
 

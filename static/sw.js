@@ -17,6 +17,7 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
   if (event.request.method !== "GET" || url.origin !== location.origin || !FILES.includes(url.pathname)) return;
+  if (url.pathname === "/" && event.request.mode !== "navigate") return;  // app.js fetching its next version
   event.respondWith((async () => {
     const cache = await caches.open(SHELL);
     try {
