@@ -1,8 +1,11 @@
+import json
 import time
 import uuid
 from pathlib import Path
 
 import requests
+
+from server import make_token
 
 
 def op(kind, **fields):
@@ -44,9 +47,32 @@ def test_everything_needs_a_login(world):
     assert requests.get(world.url + "/api/batch", cookies=forged).status_code == 401
 
 
-def test_password_guessing_is_slowed_down(world):
-    codes = [requests.post(world.url + "/api/login", json={"password": "nope"}).status_code for _ in range(9)]
-    assert codes == [403] * 8 + [429]
+def pair_status(world, code):
+    return requests.post(world.url + "/api/login", json={"code": code}).status_code
+
+
+def test_a_pairing_code_works_once_and_expires(world):
+    code = world.pairing_code()
+    assert pair_status(world, f" {code[:4].lower()}-{code[4:]} ") == 200
+    assert pair_status(world, code) == 403
+    code = world.pairing_code()
+    saved = world.data / "pairing.json"
+    saved.write_text(json.dumps({**json.loads(saved.read_text()), "expires": time.time() - 1}))
+    assert pair_status(world, code) == 403
+
+
+def test_guessing_codes_is_slowed_down(world):
+    code = world.pairing_code()
+    assert [pair_status(world, "AAAAAAAA") for _ in range(9)] == [403] * 8 + [429]
+    assert pair_status(world, code) == 429
+
+
+def test_a_phone_in_use_stays_signed_in(world):
+    conf = json.loads((world.data / "secrets.json").read_text())
+    get = lambda days: requests.get(world.url + "/api/batch", cookies={"anki_phone": make_token(conf, days)})  # noqa: E731
+    assert get(-1).status_code == 401
+    assert "anki_phone" in get(3).cookies  # nearly expired: renewed on use
+    assert "anki_phone" not in get(400).cookies
 
 
 def test_post_needs_the_app_header(world):

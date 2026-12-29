@@ -302,18 +302,21 @@ function notice(text = "") {
   $("#notice").hidden = !text;
 }
 
-$("#login").addEventListener("submit", async (event) => {
-  event.preventDefault();
+async function pair(code) {
   $("#login-error").textContent = "";
   try {
-    await api("login", { password: $("#password").value });
-    $("#password").value = "";
-    await load();
+    await api("login", { code });
+    $("#code").value = "";
   } catch (err) {
-    $("#login-error").textContent = { "wrong password": "密码不对" }[err.message]
-      || (err.message.startsWith("too many") ? "试太多次了，等 10 分钟" : "连不上服务器");
+    screen("login");
+    $("#login-error").textContent = err.message === "wrong code" ? "配对码不对，或者已经用过、过期了"
+      : err.message.startsWith("too many") ? "试太多次了，等 10 分钟" : "连不上服务器";
+    return;
   }
-});
+  await load();
+}
+
+$("#login").addEventListener("submit", (event) => { event.preventDefault(); pair($("#code").value); });
 $("#show").addEventListener("click", reveal);
 $("#ratings").addEventListener("click", (e) => {
   const button = e.target.closest("button");
@@ -342,4 +345,8 @@ document.addEventListener("visibilitychange", () => {
 });
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
-load();
+const invite = location.hash.match(/^#pair=(.+)$/);
+if (invite) {
+  history.replaceState(null, "", "/");
+  pair(invite[1]);
+} else load();

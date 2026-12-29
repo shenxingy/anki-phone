@@ -17,8 +17,9 @@
 
 <form id="login" class="screen center" hidden>
   <h1>背单词</h1>
-  <input id="password" type="password" autocomplete="current-password" placeholder="密码" aria-label="密码" required>
-  <button class="primary">进入</button>
+  <p>在电脑上生成一个配对码，这台手机只用输一次。</p>
+  <input id="code" autocapitalize="characters" autocomplete="one-time-code" spellcheck="false" placeholder="配对码" aria-label="配对码" required>
+  <button class="primary">配对</button>
   <p id="login-error" class="error" role="alert"></p>
 </form>
 

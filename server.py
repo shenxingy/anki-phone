@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import getpass
 import hashlib
 import hmac
 import html
@@ -53,7 +52,8 @@ INSECURE = os.environ.get("ANKI_PHONE_INSECURE_COOKIE") == "1"  # plain-http tes
 ADD_DECK = os.environ.get("ANKI_PHONE_ADD_DECK", "我的生词")
 
 COOKIE = "anki_phone"
-SESSION_DAYS = 180
+CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"  # no look-alikes
+CODE_MINUTES = 10
 MAX_INLINE = 1_500_000
 PLAY_TAG = re.compile(r"\[anki:play:[qa]:\d+\]|\[\[type:[^\]]*\]\]")
 CSS_IMPORT = re.compile(r"""@import\s+(?:url\()?\s*['"]?([^'")\s;]+)['"]?\s*\)?\s*;?""")
@@ -64,32 +64,49 @@ IMG_SRC = re.compile(r"""(<img\b[^>]*?\bsrc\s*=\s*)(["'])(.*?)\2""", re.I | re.S
 # ── secrets ──────────────────────────────────────────────────────────────────
 
 
-def hash_password(password: str, salt: str) -> str:
-    raw = hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), n=2**14, r=8, p=1)
-    return raw.hex()
+def write_private(path: Path, value: dict) -> None:
+    path.unlink(missing_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(value, f, indent=2)
 
 
 def setup() -> None:
-    """Create data/secrets.json. The app password is typed, never echoed or logged."""
     DATA.mkdir(parents=True, exist_ok=True)
     path = DATA / "secrets.json"
     if path.exists():
         sys.exit(f"{path} already exists; delete it first to start over")
-    password = os.environ.get("ANKI_PHONE_PASSWORD") or getpass.getpass("App password: ")
-    if len(password) < 10:
-        sys.exit("use at least 10 characters")
-    salt = secrets.token_hex(16)
     conf = {
-        "salt": salt,
-        "password_hash": hash_password(password, salt),
         "session_key": secrets.token_hex(32),
         "sync_user": "me",
         "sync_password": secrets.token_urlsafe(18),
     }
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w") as f:
-        json.dump(conf, f, indent=2)
+    write_private(path, conf)
     print(f"wrote {path}; the desktop app signs in with sync_user / sync_password from it")
+
+
+def pair(address: str) -> None:
+    """Print a sign-in link that works once. There is no password to remember or leak."""
+    if not (DATA / "secrets.json").exists():
+        sys.exit("run setup first")
+    code = "".join(secrets.choice(CODE_ALPHABET) for _ in range(8))
+    digest = hashlib.sha256(code.encode()).hexdigest()
+    write_private(DATA / "pairing.json", {"code_hash": digest, "expires": time.time() + CODE_MINUTES * 60})
+    print(f"Open this on the phone within {CODE_MINUTES} minutes:\n\n  {address.rstrip('/')}/#pair={code}\n")
+    print(f"or type this code in the app: {code}")
+
+
+def redeem(code: str) -> bool:
+    path = DATA / "pairing.json"
+    try:
+        saved = json.loads(path.read_text())
+    except FileNotFoundError:
+        return False
+    digest = hashlib.sha256(re.sub(r"[^0-9A-Z]", "", code.upper()).encode()).hexdigest()
+    if time.time() > saved["expires"] or not hmac.compare_digest(digest, saved["code_hash"]):
+        return False
+    path.unlink()
+    return True
 
 
 # ── the Anki client ──────────────────────────────────────────────────────────
@@ -377,24 +394,35 @@ CSP = (
 )
 
 
-def make_token(conf: dict) -> str:
-    expires = str(int(time.time()) + SESSION_DAYS * 86400)
+def make_token(conf: dict, days: float = 400) -> str:  # 400 days is the longest browsers allow
+    expires = str(int(time.time() + days * 86400))
     return f"{expires}.{hmac.new(conf['session_key'].encode(), expires.encode(), 'sha256').hexdigest()}"
 
 
-def signed_in(request: Request) -> bool:
+def days_left(request: Request) -> float:
     expires, _, sig = request.cookies.get(COOKIE, "").partition(".")
     good = hmac.new(request.app.state.conf["session_key"].encode(), expires.encode(), "sha256").hexdigest()
-    return hmac.compare_digest(sig, good) and expires.isdigit() and int(expires) > time.time()
+    if not hmac.compare_digest(sig.encode(), good.encode()) or not expires.isdigit():
+        return 0
+    return (int(expires) - time.time()) / 86400
+
+
+def sign_in(res: Response, conf: dict) -> Response:
+    res.set_cookie(
+        COOKIE, make_token(conf), max_age=400 * 86400, httponly=True, secure=not INSECURE, samesite="strict"
+    )
+    return res
 
 
 def guarded(handler):
     async def wrapped(request: Request) -> Response:
-        if not signed_in(request):
+        left = days_left(request)
+        if left <= 0:
             return JSONResponse({"error": "login"}, 401)
         if request.method == "POST" and request.headers.get("x-app") != "1":
             return JSONResponse({"error": "bad request"}, 400)
-        return await handler(request)
+        res = await handler(request)
+        return sign_in(res, request.app.state.conf) if left < 399 else res  # a phone in use stays signed in
 
     return wrapped
 
@@ -407,17 +435,10 @@ async def login(request: Request) -> Response:
     now = time.time()
     if sum(t > now - 600 for t in failures) >= 8:
         return JSONResponse({"error": "too many attempts, wait 10 minutes"}, 429)
-    conf = request.app.state.conf
-    password = str((await request.json()).get("password", ""))[:200]
-    digest = await asyncio.to_thread(hash_password, password, conf["salt"])
-    if not hmac.compare_digest(digest, conf["password_hash"]):
+    if not redeem(str((await request.json()).get("code", ""))[:40]):
         failures.append(now)
-        return JSONResponse({"error": "wrong password"}, 403)
-    res = JSONResponse({"ok": True})
-    res.set_cookie(
-        COOKIE, make_token(conf), max_age=SESSION_DAYS * 86400, httponly=True, secure=not INSECURE, samesite="strict"
-    )
-    return res
+        return JSONResponse({"error": "wrong code"}, 403)
+    return sign_in(JSONResponse({"ok": True}), request.app.state.conf)
 
 
 @guarded
@@ -532,5 +553,9 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     if sys.argv[1:] == ["setup"]:
         setup()
+    elif sys.argv[1:2] == ["pair"] and len(sys.argv) == 3:
+        pair(sys.argv[2])
+    elif sys.argv[1:]:
+        sys.exit("usage: server.py [setup | pair https://your.address]")
     else:
         uvicorn.run(app, host="127.0.0.1", port=PORT, access_log=False)

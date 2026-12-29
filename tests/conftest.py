@@ -13,7 +13,6 @@ import requests
 from anki.collection import Collection
 
 ROOT = Path(__file__).resolve().parent.parent
-PASSWORD = "correct horse battery"
 WORDS = ["apple", "brave", "cloud", "dance", "eager", "flame", "grape", "honey"]
 
 
@@ -34,7 +33,6 @@ class World:
             "ANKI_PHONE_DATA": str(self.data),
             "ANKI_PHONE_PORT": str(self.port),
             "ANKI_PHONE_SYNC_PORT": str(self.sync_port),
-            "ANKI_PHONE_PASSWORD": PASSWORD,
             "ANKI_PHONE_INSECURE_COOKIE": "1",
             "ANKI_PHONE_SYNC_EVERY": "1",
         }
@@ -98,10 +96,15 @@ class World:
             time.sleep(0.05)
         return need
 
+    def pairing_code(self) -> str:
+        cmd = [sys.executable, ROOT / "server.py", "pair", self.url]
+        out = subprocess.run(cmd, env=self.env, check=True, capture_output=True, text=True).stdout
+        return out.split("#pair=")[1].split()[0]
+
     def client(self) -> requests.Session:
         s = requests.Session()
         s.headers["x-app"] = "1"
-        assert s.post(f"{self.url}/api/login", json={"password": PASSWORD}).ok
+        assert s.post(f"{self.url}/api/login", json={"code": self.pairing_code()}).ok
         return s
 
     def reviews(self) -> list:

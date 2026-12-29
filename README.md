@@ -31,7 +31,7 @@ Requires [uv](https://docs.astral.sh/uv/) and Anki desktop. Keep the pinned `ank
 
 ```bash
 uv sync --no-dev
-uv run server.py setup   # choose the app password; writes data/secrets.json
+uv run server.py setup   # writes data/secrets.json
 uv run server.py         # web app on 127.0.0.1:8088, sync server on 127.0.0.1:8090
 ```
 
@@ -41,7 +41,14 @@ Then, in Anki desktop:
 2. In *Preferences → Syncing*, set the self-hosted sync server to your sync address.
 3. Press *Sync*, sign in with `sync_user` and `sync_password` from `data/secrets.json`, and choose **Upload**.
 
-Open the web app on the phone and add it to the home screen.
+Then sign the phone in. There is no password: this prints a link that works once.
+
+```bash
+uv run server.py pair https://your.address
+```
+
+Add the app to the home screen. If the home screen app asks again, run `pair` once more and type the code there.
+A phone that is in use stays signed in.
 
 ## Putting it behind a domain
 
@@ -66,7 +73,9 @@ HTTPS is required: the session cookie is `Secure`, and browsers only allow offli
 
 ## Security
 
-- Single user. The password is stored as a scrypt hash, and repeated failures lock sign-in for ten minutes.
+- Single user, no password. A phone is signed in with a random code that works once and expires after ten minutes;
+  repeated wrong codes lock pairing for ten minutes.
+- To sign every phone out, change `session_key` in `data/secrets.json` and restart.
 - Card HTML and scripts run in a sandboxed frame with no access to the session.
 - `data/` holds your collection and credentials. It is git-ignored; keep it that way.
 

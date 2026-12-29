@@ -3,7 +3,6 @@
 import re
 
 import pytest
-from conftest import PASSWORD
 from playwright.sync_api import expect, sync_playwright
 from test_server import desktop_reviews
 
@@ -16,10 +15,9 @@ def page(world):
         page = context.new_page()
         page.problems = []
         page.on("pageerror", lambda e: page.problems.append(str(e)))
-        page.goto(world.url)
-        page.fill("#password", PASSWORD)
-        page.click("#login button")
+        page.goto(f"{world.url}/#pair={world.pairing_code()}")
         expect(page.locator("#show")).to_be_visible()
+        assert "pair" not in page.url
         yield page
         assert page.problems == []
         browser.close()
@@ -52,13 +50,16 @@ def test_review_undo_and_sync(page, world):
     assert [r[1] for r in rows] == [3, 4]  # the undone tap never left the phone
 
 
-def test_wrong_password_says_so(world):
+def test_typing_the_code_instead_of_opening_the_link(world):
     with sync_playwright() as p:
         page = p.webkit.launch().new_page()
         page.goto(world.url)
-        page.fill("#password", "not this one")
+        page.fill("#code", "WRONG234")
         page.click("#login button")
         expect(page.locator("#login-error")).not_to_be_empty()
+        page.fill("#code", world.pairing_code())
+        page.click("#login button")
+        expect(page.locator("#show")).to_be_visible()
 
 
 def test_offline_reviews_survive_a_reload_and_arrive_later(page, world):
