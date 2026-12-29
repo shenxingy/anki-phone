@@ -1,0 +1,62 @@
+# The whole suite on a clean machine: the real server, a real desktop-side collection and WebKit at iPhone size,
+# with the locked Anki library and with the oldest one that is supported. And the README's steps, as written.
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Anki ${{ matrix.anki }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        anki: [locked, 25.9.4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --locked
+      - if: matrix.anki != 'locked'
+        run: uv pip install "anki==${{ matrix.anki }}"
+      - run: uv run --no-sync python -c "import anki.buildinfo; print(anki.buildinfo.version)"
+      - run: uv run --no-sync ruff check
+      - run: uv run --no-sync playwright install --with-deps webkit
+      - run: uv run --no-sync pytest -n 3
+
+  install:
+    name: README on Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Quick start, kept running by the README's systemd unit
+        run: |
+          cp -r "$GITHUB_WORKSPACE" ~/anki-phone
+          cd ~/anki-phone
+          uv sync --locked --no-dev
+          .venv/bin/python server.py setup
+          unit=~/.config/systemd/user/anki-phone.service
+          mkdir -p "$(dirname "$unit")"
+          awk '/^```ini$/ { on = 1; next } /^```$/ { on = 0 } on' README.md > "$unit"
+          grep ExecStart "$unit"
+          sudo loginctl enable-linger "$USER"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          until systemctl --user is-system-running --quiet || systemctl --user list-units --no-pager > /dev/null; do sleep 1; done
+          systemctl --user enable --now anki-phone
+          curl --fail --silent --show-error --retry 20 --retry-connrefused --retry-delay 1 --output /dev/null http://127.0.0.1:8088/
+          curl --fail --silent --show-error --output /dev/null http://127.0.0.1:8090/health
+          .venv/bin/python server.py pair https://anki.example.com
+      - if: failure()
+        run: journalctl --user --no-pager --lines 50 --unit anki-phone
