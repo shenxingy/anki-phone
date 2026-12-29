@@ -35,6 +35,7 @@ from pathlib import Path
 import uvicorn
 from anki import scheduler_pb2 as sp
 from anki.collection import Collection
+from anki.utils import ids2str
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
@@ -202,7 +203,10 @@ class Phone:
             busiest = max(decks, key=lambda d: d["review"] + d["learn"] + d["new"], default=None)
             deck = current if current in ids else int(busiest["id"]) if busiest else None
         cards: list[dict] = []
+        new_left = 0
         if deck is not None:
+            dids = ids2str(self.col.decks.deck_and_child_ids(deck))
+            new_left = self.col.db.scalar(f"select count() from cards where queue = 0 and did in {dids}")
             self.col.decks.select(deck)
             queued = self.col.sched.get_queued_cards(fetch_limit=limit)
             kinds = {0: "new", 1: "learn", 2: "review"}
@@ -218,6 +222,7 @@ class Phone:
             "deck": str(deck) if deck is not None else None,
             "decks": decks,
             "cards": cards,
+            "new_left": new_left,
             "done_today": self.col.db.scalar("select count() from revlog where id > ? and type < 4", day_start),
             "fetched_at": int(time.time() * 1000),
         }
@@ -304,7 +309,8 @@ class Phone:
 
     def apply(self, ops: list[dict]) -> list[dict]:
         """Apply phone operations in order. Re-sending one is harmless: uid is remembered."""
-        handlers = {"answer": self._answer, "suspend": self._suspend, "promote": self._promote, "add": self._add}
+        handlers = {"answer": self._answer, "suspend": self._suspend, "promote": self._promote}
+        handlers |= {"add": self._add, "more": self._more}
         results = []
         for op in ops:
             uid = str(op["uid"])
@@ -369,6 +375,12 @@ class Phone:
         if kind != 0:
             return {"status": "already"}
         self.col.sched.reposition_new_cards([cid], 0, 1, False, False)
+        return {"status": "ok"}
+
+    def _more(self, op: dict) -> dict:
+        """Raise today's limit of new cards; tomorrow it is back to the deck's own setting."""
+        self.col.decks.select(int(op["deck"]))
+        self.col.sched.extend_limits(max(1, min(int(op["count"]), 50)), 0)
         return {"status": "ok"}
 
     def _add(self, op: dict) -> dict:

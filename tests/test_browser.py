@@ -85,6 +85,30 @@ def test_offline_reviews_survive_a_reload_and_arrive_later(page, world):
     assert page.evaluate("JSON.parse(localStorage.outbox).length") == 0
 
 
+def test_the_end_of_the_day_says_so_and_offers_more(page, world):
+    col = world.desktop
+    conf = col.decks.config_dict_for_deck_id(col.decks.id("Words"))
+    conf["new"]["perDay"] = 2
+    col.decks.update_config(conf)
+    world.desktop_sync()
+    page.wait_for_timeout(1500)  # the server syncs every second here
+    page.reload()
+    expect(page.locator("#counts .new")).to_have_text("2")
+    answer(page, 3)
+    last = answer(page, 3)
+    page.click("#undo")  # the last card can still be taken back
+    assert word(page) == last
+    answer(page, 3)
+    expect(page.locator("#done-title")).to_have_text("今天的背完了", timeout=10_000)  # without pressing anything
+    before = page.locator("#done-text").inner_text()
+    page.wait_for_timeout(1100)
+    page.click("#reload")
+    expect(page.locator("#done-text")).not_to_have_text(before)
+    expect(page.locator("#done-text")).to_contain_text("今天复习了 2 次")
+    page.click("#more")
+    expect(page.locator("#counts .new")).to_have_text("6")
+
+
 def test_look_up_promote_and_add(page, world):
     page.click("#open-add")
     page.fill("#word", "honey")

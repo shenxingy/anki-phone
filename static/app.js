@@ -20,6 +20,8 @@ let lastMove = null; // what undo puts back
 let doneToday = 0;
 let flushing = null;
 let found = null;
+let loads = 0;
+let endTimer = 0;
 
 // ── server ──────────────────────────────────────────────────────────────────
 
@@ -66,10 +68,14 @@ function offlineNotice() {
 }
 
 async function load(deck = store.get("deck", "")) {
+  const turn = ++loads;  // a newer load (another deck, say) wins
+  clearTimeout(endTimer);
   let batch;
+  let offline = false;
   try {
     await flush(true);
     batch = await api(`batch?deck=${encodeURIComponent(deck)}`);
+    if (turn !== loads) return;
     const cache = await caches.open("data");
     await cache.put(BATCH_KEY, new Response(JSON.stringify(batch)));
     store.set("seen", {});
@@ -79,9 +85,10 @@ async function load(deck = store.get("deck", "")) {
       : batch.sync === "error" ? "和电脑版的同步暂时没成功，复习照常记录" : "");
     saveAudio(batch.cards);
   } catch (err) {
-    if (err.message === "login") return;
+    if (err.message === "login" || turn !== loads) return;
+    offline = true;
     const saved = await caches.open("data").then((c) => c.match(BATCH_KEY));
-    if (!saved) { screen("app"); offlineNotice(); finish(); return; }
+    if (!saved) { screen("app"); offlineNotice(); finish("offline"); return; }
     batch = await saved.json();
     const seen = store.get("seen", {});  // card id -> 0 (finished) or the time it comes back
     queue = batch.cards.filter((c) => !(c.id in seen) && !c.due_at);
@@ -94,7 +101,8 @@ async function load(deck = store.get("deck", "")) {
   $("#deck").replaceChildren(...batch.decks.map((d) => new Option(d.name, d.id, false, d.id === batch.deck)));
   setUndo(null);
   screen("app");
-  next();
+  if (queue.length || waiting.length) next();
+  else finish(offline ? "offline" : batch.sync === "waiting_for_desktop" ? "empty" : "done", batch.new_left);
 }
 
 // ── reviewing ───────────────────────────────────────────────────────────────
@@ -104,7 +112,7 @@ function next() {
   if (waiting.length && (waiting[0].dueAt <= Date.now() || !queue.length)) current = waiting.shift().card;
   else current = queue.shift() || null;
   counts();
-  if (!current) return finish();
+  if (!current) return endOfSet();
   side = "q";
   shownAt = Date.now();
   $("#done").hidden = true;
@@ -180,6 +188,7 @@ function undo() {
   const seen = store.get("seen", {});
   if (move.seenBefore === undefined) delete seen[move.card.id]; else seen[move.card.id] = move.seenBefore;
   store.set("seen", seen);
+  clearTimeout(endTimer);
   waiting = waiting.filter((w) => w.card.id !== move.card.id);
   if (current && current.id !== move.card.id) queue.unshift(current);
   move.card.buttons = move.buttons;
@@ -198,12 +207,33 @@ function setUndo(move) {
   $("#undo").disabled = !move;
 }
 
-function finish() {
+// The cards on the phone are used up. Ask the server for more, once the last tap can no longer be undone.
+function endOfSet() {
+  finish("checking");
+  endTimer = setTimeout(load, lastMove ? UNDO_MS : 0);
+}
+
+function finish(state, newLeft = 0) {
   current = null;
+  const time = new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const [title, text] = {
+    checking: ["这一组背完了", "正在看还有没有下一组…"],
+    done: ["今天的背完了", `今天复习了 ${doneToday} 次。${time} 看过，没有要复习的了`],
+    offline: ["手机里存的都背完了", "连上网以后再看有没有新的"],
+    empty: ["还没有卡片", "电脑版 Anki 上传以后再来看"],
+  }[state];
   $("#card").hidden = $("#controls").hidden = true;
   $("#done").hidden = false;
-  $("#done-title").textContent = "这一组没有了";
-  $("#done-text").textContent = doneToday ? `今天复习了 ${doneToday} 次` : "";
+  $("#done-title").textContent = title;
+  $("#done-text").textContent = text;
+  $("#more").hidden = state !== "done" || !newLeft;
+  $("#reload").hidden = state === "checking";
+}
+
+function more() {
+  push({ type: "more", deck: store.get("deck", ""), count: 10 });
+  finish("checking");
+  load();
 }
 
 function counts() {
@@ -325,7 +355,8 @@ $("#ratings").addEventListener("click", (e) => {
 $("#known").addEventListener("click", known);
 $("#play").addEventListener("click", () => play(audioOf(current)));
 $("#undo").addEventListener("click", undo);
-$("#reload").addEventListener("click", () => load());
+$("#reload").addEventListener("click", () => { finish("checking"); load(); });
+$("#more").addEventListener("click", more);
 $("#deck").addEventListener("change", (e) => load(e.target.value));
 $("#open-add").addEventListener("click", () => { resetAdd(); $("#add").showModal(); $("#word").focus(); });
 $("#close-add").addEventListener("click", () => $("#add").close());
