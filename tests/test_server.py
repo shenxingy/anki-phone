@@ -90,6 +90,20 @@ def test_phone_never_seeds_an_empty_server(empty_world):
     assert len(batch(client, empty_world)["cards"]) == 8
 
 
+def test_a_batch_is_small_enough_for_a_slow_uplink(world):
+    col = world.desktop
+    basic = col.models.by_name("Basic")
+    basic["css"] = ".card { font-size: 20px } /* " + "x" * 50_000 + " */"
+    col.models.update_dict(basic)
+    world.desktop_sync()
+    res = world.client().get(f"{world.url}/api/batch")
+    batch = res.json()
+    assert len(batch["cards"]) == 8
+    assert batch["styles"] == [basic["css"]]
+    assert {c["style"] for c in batch["cards"]} == {0}
+    assert res.headers["content-encoding"] == "gzip"
+
+
 def test_answers_reach_the_desktop_once_with_their_own_time(world):
     client = world.client()
     cards = batch(client, world)["cards"]

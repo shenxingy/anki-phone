@@ -8,7 +8,7 @@ const store = {
   set(key, value) { localStorage.setItem(key, JSON.stringify(value)); },
 };
 const UNDO_MS = 5000;
-const PATIENCE_MS = 15_000;  // a phone coming back from sleep can hold a dead connection for minutes
+const PATIENCE_MS = 20_000;  // a phone coming back from sleep can hold a dead connection for minutes
 const BATCH_KEY = "/_batch";
 
 let outbox = store.get("outbox", []);
@@ -97,6 +97,7 @@ async function load(deck = store.get("deck", "")) {
       .map((c) => ({ card: c, dueAt: seen[c.id] || c.due_at }));
     offlineNotice();
   }
+  for (const c of batch.cards) c.css ??= batch.styles[c.style];
   doneToday = batch.done_today;
   store.set("deck", batch.deck);
   $("#deck").replaceChildren(...batch.decks.map((d) => new Option(d.name, d.id, false, d.id === batch.deck)));
@@ -227,6 +228,7 @@ function finish(state, newLeft = 0) {
   current = null;
   const time = new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
   const [title, text] = {
+    loading: ["正在取今天的卡片…", ""],
     checking: ["这一组背完了", "正在看还有没有下一组…"],
     done: ["今天的背完了", `今天复习了 ${doneToday} 次。${time} 看过，没有要复习的了`],
     offline: ["手机里存的都背完了", "连上网以后再看有没有新的"],
@@ -237,12 +239,12 @@ function finish(state, newLeft = 0) {
   $("#done-title").textContent = title;
   $("#done-text").textContent = text;
   $("#more").hidden = state !== "done" || !newLeft;
-  $("#reload").hidden = state === "checking";
+  $("#reload").hidden = state === "checking" || state === "loading";
 }
 
 function more() {
   push({ type: "more", deck: store.get("deck", ""), count: 10 });
-  finish("checking");
+  finish("loading");
   load();
 }
 
@@ -347,6 +349,8 @@ async function pair(code) {
   try {
     await api("login", { code });
     $("#code").value = "";
+    screen("app");
+    finish("loading");
   } catch (err) {
     screen("login");
     $("#login-error").textContent = err.message === "wrong code" ? "配对码不对，或者已经用过、过期了"
@@ -365,7 +369,7 @@ $("#ratings").addEventListener("click", (e) => {
 $("#known").addEventListener("click", known);
 $("#play").addEventListener("click", () => play(audioOf(current)));
 $("#undo").addEventListener("click", undo);
-$("#reload").addEventListener("click", () => { finish("checking"); load(); });
+$("#reload").addEventListener("click", () => { finish("loading"); load(); });
 $("#more").addEventListener("click", more);
 $("#deck").addEventListener("change", (e) => load(e.target.value));
 $("#open-add").addEventListener("click", () => { resetAdd(); $("#add").showModal(); $("#word").focus(); });
@@ -382,7 +386,7 @@ window.addEventListener("online", flushQuietly);
 let hiddenAt = 0;
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) { hiddenAt = Date.now(); flush(true).catch(() => {}); }
-  else if (!$("#app").hidden && !current) { finish("checking"); load(); }
+  else if (!$("#app").hidden && !current) { finish("loading"); load(); }
   else if (!$("#app").hidden && Date.now() - hiddenAt > 10 * 60_000) load();
 });
 
@@ -391,4 +395,8 @@ const invite = location.hash.match(/^#pair=(.+)$/);
 if (invite) {
   history.replaceState(null, "", "/");
   pair(invite[1]);
-} else load();
+} else {
+  screen("app");
+  finish("loading");
+  load();
+}

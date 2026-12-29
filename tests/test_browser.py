@@ -112,6 +112,19 @@ def test_the_end_of_the_day_says_so_and_offers_more(page, world):
     expect(page.locator("#counts .new")).to_have_text("6")
 
 
+def test_a_slow_start_is_not_a_blank_screen(page, world):
+    os.kill(world.proc.pid, signal.SIGSTOP)
+    try:
+        page.evaluate("finish('loading'); void load()")
+        expect(page.locator("#done-title")).to_have_text("正在取今天的卡片…")
+        expect(page.locator("#reload")).to_be_hidden()
+    finally:
+        os.kill(world.proc.pid, signal.SIGCONT)
+    expect(page.locator("#show")).to_be_visible()
+    font = "getComputedStyle(document.querySelector('.card')).fontFamily"
+    assert page.frame_locator("#card").locator("body").evaluate(f"() => {font}") == "arial"  # the note type's own style
+
+
 def test_an_open_app_picks_up_a_new_version(page, world):
     page.evaluate("navigator.serviceWorker.ready")
     old = page.evaluate("document.documentElement.dataset.version")
@@ -146,7 +159,7 @@ def test_a_connection_that_hangs_gives_up_and_can_be_retried(page, world):
     try:
         page.evaluate("finish('checking'); void load()")
         expect(page.locator("#reload")).to_be_hidden()
-        expect(page.locator("#notice")).to_contain_text("没连上服务器", timeout=20_000)
+        expect(page.locator("#notice")).to_contain_text("没连上服务器", timeout=25_000)
         expect(page.locator("#show")).to_be_visible()  # the saved cards are still there
     finally:
         os.kill(world.proc.pid, signal.SIGCONT)

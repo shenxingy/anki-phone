@@ -37,6 +37,8 @@ from anki import scheduler_pb2 as sp
 from anki.collection import Collection
 from anki.utils import ids2str
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
@@ -203,6 +205,7 @@ class Phone:
             busiest = max(decks, key=lambda d: d["review"] + d["learn"] + d["new"], default=None)
             deck = current if current in ids else int(busiest["id"]) if busiest else None
         cards: list[dict] = []
+        styles: list[str] = []  # cards of one type share theirs, and it can be far bigger than the card
         new_left = 0
         if deck is not None:
             dids = ids2str(self.col.decks.deck_and_child_ids(deck))
@@ -212,6 +215,10 @@ class Phone:
             kinds = {0: "new", 1: "learn", 2: "review"}
             for item in queued.cards:
                 payload = self.card(item.card.id, item.states)
+                css = payload.pop("css")
+                if css not in styles:
+                    styles.append(css)
+                payload["style"] = styles.index(css)
                 payload["kind"] = kinds.get(item.queue, "review")
                 if payload["kind"] == "learn" and item.card.due > 1_000_000_000:
                     payload["due_at"] = item.card.due * 1000
@@ -222,6 +229,7 @@ class Phone:
             "deck": str(deck) if deck is not None else None,
             "decks": decks,
             "cards": cards,
+            "styles": styles,
             "new_left": new_left,
             "done_today": self.col.db.scalar("select count() from revlog where id > ? and type < 4", day_start),
             "fetched_at": int(time.time() * 1000),
@@ -570,6 +578,7 @@ async def lifespan(app: Starlette):
 
 app = Starlette(
     lifespan=lifespan,
+    middleware=[Middleware(GZipMiddleware, minimum_size=1000, compresslevel=6)],  # home uplinks are slow
     routes=[
         Route("/api/login", login, methods=["POST"]),
         Route("/api/batch", get_batch),
