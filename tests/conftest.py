@@ -46,8 +46,8 @@ class World:
         self.start()
 
     def start(self) -> None:
-        self.log = open(self.tmp / "server.log", "a")
-        self.proc = subprocess.Popen([sys.executable, ROOT / "server.py"], env=self.env, stdout=self.log, stderr=self.log)
+        with open(self.tmp / "server.log", "a") as log:
+            self.proc = subprocess.Popen([sys.executable, ROOT / "server.py"], env=self.env, stdout=log, stderr=log)
         for _ in range(100):
             try:
                 requests.get(self.url, timeout=1)

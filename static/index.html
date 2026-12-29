@@ -1,65 +1,69 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>背单词</title>
+<title>Cards</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icon-180.png">
 <link rel="icon" href="/icon-180.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="背单词">
+<meta name="apple-mobile-web-app-title" content="Cards">
 <meta name="theme-color" content="#f6f4ef" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#171816" media="(prefers-color-scheme: dark)">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
+<!-- data-text, data-label and data-hint name an entry in text.js: an element's text, its aria-label or its placeholder. -->
 
 <form id="login" class="screen center" hidden>
-  <h1>背单词</h1>
-  <p>在电脑上生成一个配对码，这台手机只用输一次。</p>
-  <input id="code" autocapitalize="characters" autocomplete="one-time-code" spellcheck="false" placeholder="配对码" aria-label="配对码" required>
-  <button class="primary">配对</button>
+  <h1 data-text="app"></h1>
+  <p data-text="pairing"></p>
+  <input id="code" autocapitalize="characters" autocomplete="one-time-code" spellcheck="false" data-hint="code" data-label="code" required>
+  <button class="primary" data-text="pair"></button>
   <p id="login-error" class="error" role="alert"></p>
 </form>
 
 <div id="home" class="screen" hidden>
   <div id="scroll">
     <header>
-      <h1>背单词</h1>
-      <button id="refresh" class="quiet">刷新</button>
+      <h1 data-text="app"></h1>
+      <button id="refresh" class="quiet" data-text="refresh"></button>
     </header>
     <p id="problem" class="notice" role="status" hidden></p>
 
-    <section aria-label="今天">
+    <section data-label="today">
       <h2 id="headline"></h2>
       <p id="detail"></p>
       <p id="today" hidden></p>
       <p id="later" hidden></p>
     </section>
 
-    <section id="days" aria-label="最近 7 天">
-      <ol id="week" aria-label="每天背了几个词"></ol>
+    <section id="days" data-label="lastWeek">
+      <ol id="week" data-label="perDay"></ol>
       <p id="active"></p>
     </section>
 
     <section id="more" hidden>
-      <h3>今天的新词</h3>
+      <h3 data-text="newToday"></h3>
       <div class="stepper">
-        <button id="fewer" class="secondary" aria-label="少学 10 个">−10</button>
+        <button id="fewer" class="secondary" data-label="fewer">−10</button>
         <output id="planned"></output>
-        <button id="extra" class="secondary" aria-label="多学 10 个">+10</button>
+        <button id="extra" class="secondary" data-label="extra">+10</button>
       </div>
       <p id="cost"></p>
     </section>
 
     <section id="rest">
-      <button id="home-add" class="secondary wide">查词 / 加生词</button>
+      <button id="home-add" class="secondary wide" data-text="findOrAdd"></button>
       <details id="deck-section">
-        <summary>牌组：<b id="deck"></b></summary>
-        <div id="decks" role="radiogroup" aria-label="牌组"></div>
+        <summary><span data-text="deck"></span><b id="deck"></b><span class="toggle"><span data-text="change"></span><span data-text="fold"></span></span></summary>
+        <div id="decks" role="radiogroup" data-label="decks"></div>
       </details>
-      <p id="about"><span id="status"></span><span id="version"></span></p>
+      <p id="about">
+        <span id="status"></span>
+        <span><span id="version"></span> · <a href="https://github.com/shenxingy/anki-phone" target="_blank" rel="noopener" data-text="source"></a></span>
+      </p>
     </section>
   </div>
   <footer><button id="start" class="primary wide"></button></footer>
@@ -67,19 +71,19 @@
 
 <div id="app" class="screen" hidden>
   <header>
-    <button id="go-home" class="quiet">‹ 首页</button>
+    <button id="go-home" class="quiet">‹ <span data-text="home"></span></button>
     <p id="progress"></p>
     <span class="end">
-      <button id="undo" class="quiet" disabled>撤销</button>
-      <button id="open-add" class="quiet">查词</button>
+      <button id="undo" class="quiet" data-text="undo" disabled></button>
+      <button id="open-add" class="quiet" data-text="find"></button>
     </span>
   </header>
-  <div id="bar" role="progressbar" aria-label="这一组的进度"><i></i></div>
+  <div id="bar" role="progressbar" data-label="progress"><i></i></div>
   <p id="notice" class="notice" role="status" hidden></p>
 
   <main>
     <div id="stage" hidden></div>
-    <div id="wait" class="center" hidden><p>正在取后面的卡片…</p></div>
+    <div id="wait" class="center" hidden><p data-text="wait"></p></div>
     <div id="done" class="center" hidden>
       <h2 id="done-title"></h2>
       <p id="result"></p>
@@ -91,14 +95,14 @@
   <footer id="controls" hidden>
     <div class="tools">
       <button id="known" class="quiet"></button>
-      <button id="play" class="quiet"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6v4h3l4 3.5v-11L5 6z"/><path d="M11 5.5a3.5 3.5 0 0 1 0 5M12.8 3.5a6.3 6.3 0 0 1 0 9"/></svg>发音</button>
+      <button id="play" class="quiet"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6v4h3l4 3.5v-11L5 6z"/><path d="M11 5.5a3.5 3.5 0 0 1 0 5M12.8 3.5a6.3 6.3 0 0 1 0 9"/></svg><span data-text="play"></span></button>
     </div>
-    <button id="show" class="primary wide">显示答案</button>
+    <button id="show" class="primary wide" data-text="show"></button>
     <div id="ratings" hidden>
-      <button data-rating="0" class="again"><b>忘了</b><small></small></button>
-      <button data-rating="1" class="hard"><b>吃力</b><small></small></button>
-      <button data-rating="2" class="good"><b>记得</b><small></small></button>
-      <button data-rating="3" class="easy"><b>轻松</b><small></small></button>
+      <button data-rating="0" class="again"><b data-text="again"></b><small></small></button>
+      <button data-rating="1" class="hard"><b data-text="hard"></b><small></small></button>
+      <button data-rating="2" class="good"><b data-text="good"></b><small></small></button>
+      <button data-rating="3" class="easy"><b data-text="easy"></b><small></small></button>
     </div>
   </footer>
   <footer id="after" hidden>
@@ -109,19 +113,20 @@
 
 <dialog id="add">
   <form id="lookup">
-    <input id="word" placeholder="输入一个生词" aria-label="生词" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="search" required>
-    <button class="primary">查</button>
-    <button type="button" id="close-add" class="icon" aria-label="关闭"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg></button>
+    <input id="word" data-hint="typeWord" data-label="word" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="search" required>
+    <button class="primary" data-text="lookUp"></button>
+    <button type="button" id="close-add" class="icon" data-label="close"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg></button>
   </form>
   <p id="add-status" role="status"></p>
   <div id="preview" hidden></div>
-  <button id="promote" class="primary" hidden>排到新词最前面</button>
+  <button id="promote" class="primary" data-text="promote" hidden></button>
   <form id="new-card" hidden>
-    <textarea id="back" rows="4" placeholder="意思，或你看到的那句话" aria-label="背面"></textarea>
-    <button class="primary">加进我的生词</button>
+    <textarea id="back" rows="4" data-hint="meaning" data-label="back"></textarea>
+    <button class="primary"></button>
   </form>
 </dialog>
 
+<script src="/text.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

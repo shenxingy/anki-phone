@@ -3,6 +3,8 @@
 import os
 import re
 import signal
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
 
 import pytest
 from conftest import ROOT
@@ -10,12 +12,16 @@ from playwright.sync_api import Error, expect, sync_playwright
 from test_server import desktop_reviews
 
 
+def phone(p, browser, language="en-US"):
+    look = {k: v for k, v in p.devices["iPhone 15 Pro"].items() if k != "default_browser_type"}
+    return browser.new_context(**look, locale=language)
+
+
 @pytest.fixture
 def page(world):
     with sync_playwright() as p:
         browser = p.webkit.launch()
-        context = browser.new_context(**{k: v for k, v in p.devices["iPhone 15 Pro"].items() if k != "default_browser_type"}, locale="zh-CN")
-        page = context.new_page()
+        page = phone(p, browser).new_page()
         page.problems = []
         page.on("pageerror", lambda e: page.problems.append(str(e)))
         page.goto(f"{world.url}/#pair={world.pairing_code()}")
@@ -45,7 +51,7 @@ def start(page):
 
 def updated(page):
     expect(page.locator("#refresh")).to_be_enabled()
-    expect(page.locator("#status")).to_contain_text("更新，")
+    expect(page.locator("#status")).to_contain_text("Updated ")
     return page.locator("#status").inner_text()
 
 
@@ -98,6 +104,38 @@ def test_typing_the_code_instead_of_opening_the_link(world):
         start(page)
 
 
+def test_the_app_speaks_the_phones_language_or_the_one_that_was_set(world):
+    with sync_playwright() as p:
+        browser = p.webkit.launch()
+
+        def greeting(language):
+            page = phone(p, browser, language).new_page()
+            page.goto(world.url)
+            expect(page.locator("#login p").first).not_to_be_empty()
+            manifest = page.locator("link[rel=manifest]").evaluate("(el) => el.href")
+            assert page.request.get(manifest).json()["name"] == page.title()
+            return page.locator("html").get_attribute("lang"), page.title()
+
+        assert greeting("zh-TW") == ("zh-CN", "背单词")
+        assert greeting("fr-FR") == ("en-US", "Cards")  # not translated yet
+        world.stop()
+        world.env["ANKI_PHONE_LANGUAGE"] = "zh"
+        world.start()
+        assert greeting("en-US") == ("zh-CN", "背单词")
+
+
+def test_every_text_exists_in_every_language(page):
+    texts = page.evaluate("""() => {
+      const shape = (x) => typeof x === "object" ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k, shape(v)]))
+        : typeof x === "function" ? `takes ${x.length}` : typeof x;
+      return Object.fromEntries(Object.entries(TEXT).map(([language, table]) => [language, shape(table)]));
+    }""")
+    assert len(texts) > 1 and all(table == texts["en"] for table in texts.values())
+    used = page.evaluate("""() => ["text", "label", "hint"].flatMap(
+      (kind) => [...document.querySelectorAll(`[data-${kind}]`)].map((el) => el.dataset[kind]))""")
+    assert len(used) > 30 and not [key for key in used if texts["en"].get(key) != "string"]
+
+
 def test_offline_reviews_survive_a_reload_and_arrive_later(page, world):
     page.evaluate("navigator.serviceWorker.ready")
     until(page, "caches.open('shell-2').then(c => c.match('/')).then(Boolean)")
@@ -108,8 +146,8 @@ def test_offline_reviews_survive_a_reload_and_arrive_later(page, world):
 
     seen = [answer(page, 3), answer(page, 3)]
     page.reload()  # the app itself must open with no server
-    expect(page.locator("#problem")).to_contain_text("没连上服务器", timeout=15_000)
-    expect(page.locator("#today")).to_contain_text("已背 2 个词，其中新学 2 个")
+    expect(page.locator("#problem")).to_contain_text("No connection to the server", timeout=15_000)
+    expect(page.locator("#today")).to_contain_text("2 cards done (2 new)")
     start(page)
     expect(page.locator("#notice")).to_be_visible()
     assert word(page) not in seen
@@ -120,8 +158,8 @@ def test_offline_reviews_survive_a_reload_and_arrive_later(page, world):
     world.start()
     page.reload()
     updated(page)
-    expect(page.locator("#headline")).to_have_text("今天还剩5张")
-    expect(page.locator("#today")).to_contain_text("已背 3 个词，其中新学 3 个")
+    expect(page.locator("#headline")).to_have_text("5 cards left today")
+    expect(page.locator("#today")).to_contain_text("3 cards done (3 new)")
     expect(page.locator("#problem")).to_be_hidden()
     assert len(desktop_reviews(world, 3)) == 3
     assert page.evaluate("JSON.parse(localStorage.outbox).length") == 0
@@ -132,12 +170,12 @@ def test_running_out_of_cards_offline_says_so(page, world):
     start(page)
     world.stop()
     answer(page, 3), answer(page, 3)
-    expect(page.locator("#done-title")).to_have_text("手机里存的都背完了")
+    expect(page.locator("#done-title")).to_have_text("That was every card saved on this phone")
     expect(page.locator("#again")).to_be_hidden()
     world.start()
     page.click("#stop")
     updated(page)
-    expect(page.locator("#headline")).to_have_text("今天的背完了")
+    expect(page.locator("#headline")).to_have_text("Done for today")
     assert len(desktop_reviews(world, 2)) == 2
 
 
@@ -149,7 +187,7 @@ def limit_new(world, page, count):
     world.desktop_sync()
     page.wait_for_timeout(1500)  # the server syncs every second here
     page.click("#go-home")
-    expect(page.locator("#headline")).to_have_text(f"今天还剩{count}张")
+    expect(page.locator("#headline")).to_have_text(f"{count} card{'s' * (count > 1)} left today")
 
 
 def test_home_shows_today_and_changes_the_number_of_new_words(page, world):
@@ -158,26 +196,26 @@ def test_home_shows_today_and_changes_the_number_of_new_words(page, world):
     start(page)
     answer(page, 3)
     page.click("#go-home")  # in the middle of the set
-    expect(page.locator("#headline")).to_have_text("今天还剩1张")
-    expect(page.locator("#detail")).to_have_text("不到 1 分钟 · 新词 1")
-    expect(page.locator("#today")).to_have_text("已背 1 个词，其中新学 1 个，用了 1 分钟")
-    expect(page.locator("#active")).to_contain_text("最近 7 天背了 1 天")
+    expect(page.locator("#headline")).to_have_text("1 card left today")
+    expect(page.locator("#detail")).to_have_text("under a minute · 1 new")
+    expect(page.locator("#today")).to_have_text("1 card done (1 new) in 1 min")
+    expect(page.locator("#active")).to_contain_text("Active on 1 of the last 7 days")
     expect(page.locator("#week li").last).to_contain_text("1")
     updated(page)
 
     page.click("#extra")
-    expect(page.locator("#planned")).to_have_text("还有 7 个")  # all that the deck has, and at once
-    expect(page.locator("#headline")).to_have_text("今天还剩7张")
+    expect(page.locator("#planned")).to_have_text("7 left")  # all that the deck has, and at once
+    expect(page.locator("#headline")).to_have_text("7 cards left today")
     expect(page.locator("#extra")).to_be_disabled()
     until(page, "queue.length === 7")  # now they are really here
-    expect(page.locator("#planned")).to_have_text("还有 7 个")
+    expect(page.locator("#planned")).to_have_text("7 left")
 
     page.click("#fewer")  # and back
     page.click("#extra")
     page.click("#fewer")  # three quick taps are one change
-    expect(page.locator("#planned")).to_have_text("还有 0 个")
+    expect(page.locator("#planned")).to_have_text("0 left")
     until(page, "queue.length === 0 && link === 'ok'")
-    expect(page.locator("#headline")).to_have_text("今天的背完了")
+    expect(page.locator("#headline")).to_have_text("Done for today")
     page.click("#extra")
     until(page, "queue.length === 7")
     page.wait_for_timeout(300)
@@ -191,10 +229,10 @@ def test_refresh_shows_that_it_did_something(page, world):
     before = updated(page)
     page.wait_for_timeout(1100)
     page.click("#refresh")
-    expect(page.locator("#refresh")).to_have_text("已更新")
+    expect(page.locator("#refresh")).to_have_text("Updated")
     after = updated(page)
     assert after != before
-    expect(page.locator("#refresh")).to_have_text("刷新")  # ready for the next time
+    expect(page.locator("#refresh")).to_have_text("Refresh")  # ready for the next time
     pull = """(to) => {
       const fire = (type, y) => document.querySelector('#scroll').dispatchEvent(
         Object.assign(new Event(type), {touches: [{clientY: y}], changedTouches: [{clientY: y}]}));
@@ -203,7 +241,7 @@ def test_refresh_shows_that_it_did_something(page, world):
       fire('touchend', to);
       return shown;
     }"""
-    assert page.evaluate(pull, 250) == "松开就刷新"
+    assert page.evaluate(pull, 250) == "Let go to refresh"
     expect(page.locator("#status")).not_to_have_text(after)
     updated(page)
 
@@ -212,21 +250,21 @@ def test_a_set_ends_with_a_summary_and_can_be_left_and_picked_up(page):
     page.click("#go-home")
     updated(page)
     page.evaluate("setSize = 3; render()")
-    expect(page.locator("#start")).to_contain_text("背一组3 张")
+    expect(page.locator("#start")).to_contain_text("Start a set 3 cards")
     start(page)
-    expect(page.locator("#progress")).to_have_text("1 / 3新词")
+    expect(page.locator("#progress")).to_have_text("1 / 3 New")
     forgotten = answer(page, 0)
-    expect(page.locator("#progress")).to_have_text("2 / 3新词")
+    expect(page.locator("#progress")).to_have_text("2 / 3 New")
     page.click("#go-home")
-    expect(page.locator("#start")).to_contain_text("继续这一组还有 2 张")
+    expect(page.locator("#start")).to_contain_text("Continue this set 2 to go")
     start(page)
     expect(page.locator("#progress")).to_contain_text("2 / 3")
     answer(page, 3)
     last = answer(page, 3)
-    expect(page.locator("#done-title")).to_have_text("这一组背完了")
-    expect(page.locator("#result")).to_contain_text(re.compile(r"3 张，用了 \d+ 秒。记得 2，忘了 1"))
-    expect(page.locator("#missed")).to_have_text("没记住的：" + forgotten)
-    expect(page.locator("#ahead")).to_contain_text("今天还剩 6 张")
+    expect(page.locator("#done-title")).to_have_text("Set finished")
+    expect(page.locator("#result")).to_contain_text(re.compile(r"3 cards in \d+ s\. 2\sremembered, 1\sforgotten"))
+    expect(page.locator("#missed")).to_have_text("Missed: " + forgotten)
+    expect(page.locator("#ahead")).to_contain_text("6 cards left today")
     page.click("#undo")  # also from here
     assert word(page) == last
     expect(page.locator("#progress")).to_contain_text("3 / 3")
@@ -234,27 +272,27 @@ def test_a_set_ends_with_a_summary_and_can_be_left_and_picked_up(page):
     page.click("#again")
     expect(page.locator("#progress")).to_contain_text("1 / 3")
     page.click("#go-home")
-    expect(page.locator("#start")).to_contain_text("背一组")
+    expect(page.locator("#start")).to_contain_text("Start a set")
 
 
 def test_the_end_of_the_day_offers_more_and_the_last_card_can_be_undone(page, world):
     limit_new(world, page, 2)
     start(page)
-    expect(page.locator("#progress")).to_have_text("还剩 2 张新词")
+    expect(page.locator("#progress")).to_have_text("2 left New")
     answer(page, 3)
     last = answer(page, 3)
-    expect(page.locator("#done-title")).to_have_text("今天的背完了")
+    expect(page.locator("#done-title")).to_have_text("Done for today")
     page.wait_for_timeout(1000)  # the numbers have been fetched again meanwhile
     page.click("#undo")
     assert word(page) == last
     answer(page, 3)
-    expect(page.locator("#done-title")).to_have_text("今天的背完了")
-    expect(page.locator("#again")).to_contain_text("再学 6 个新词")
+    expect(page.locator("#done-title")).to_have_text("Done for today")
+    expect(page.locator("#again")).to_contain_text("Learn 6 more")
     page.click("#stop")
-    expect(page.locator("#headline")).to_have_text("今天的背完了")
-    expect(page.locator("#today")).to_contain_text("已背 2 个词")
+    expect(page.locator("#headline")).to_have_text("Done for today")
+    expect(page.locator("#today")).to_contain_text("2 cards done")
     updated(page)
-    expect(page.locator("#start")).to_contain_text("再学 6 个新词")
+    expect(page.locator("#start")).to_contain_text("Learn 6 more")
     page.click("#start")  # straight into them
     assert word(page)
     assert left(page) == 6
@@ -279,7 +317,7 @@ def test_a_known_new_word_is_replaced_while_reviewing(page, world):
     until(page, f"current && current.word !== '{gone[1]}'")
     seen.append(answer(page, 3))
     assert len(set(seen + gone)) == 5
-    expect(page.locator("#done-title")).to_have_text("今天的背完了")
+    expect(page.locator("#done-title")).to_have_text("Done for today")
 
 
 def test_a_late_reply_does_not_bring_a_finished_word_back(page, world):
@@ -300,7 +338,7 @@ def test_a_late_reply_does_not_bring_a_finished_word_back(page, world):
     label = page.locator('[data-rating="2"] small')
     expect(label).to_have_text("")
     page.evaluate("release(false)")  # the reply describes this very step, so the button gets its text
-    expect(label).to_have_text("1 天后")
+    expect(label).to_have_text("1d")
     page.click('[data-rating="0"]')
     until(page, "waitingReplies() === 1")
     for rating in (2, 2):  # the first step again, then done
@@ -309,9 +347,9 @@ def test_a_late_reply_does_not_bring_a_finished_word_back(page, world):
     expect(page.locator("#done")).to_be_visible()
     page.evaluate("release(true)")  # about a step that is long over
     page.wait_for_timeout(800)
-    expect(page.locator("#done-title")).to_have_text("今天的背完了")
+    expect(page.locator("#done-title")).to_have_text("Done for today")
     page.click("#stop")
-    expect(page.locator("#headline")).to_have_text("今天的背完了")
+    expect(page.locator("#headline")).to_have_text("Done for today")
     assert [x[1] for x in desktop_reviews(world, 4)] == [3, 1, 3, 3]
 
 
@@ -326,10 +364,64 @@ def test_a_tap_on_the_card_shows_the_answer(page):
     box = page.locator("#card").bounding_box()
     page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] - 40)  # empty space
     expect(page.locator("#ratings")).to_be_visible()
-    expect(page.locator('[data-rating="2"] small')).to_have_text("10 分钟后")
+    expect(page.locator('[data-rating="2"] small')).to_have_text("<10m")
     page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] - 40)  # nothing more to show
     page.wait_for_timeout(400)
     assert word(page) == shown and page.evaluate("side") == "a"
+
+
+def test_a_script_in_a_card_reaches_neither_the_session_nor_other_sites(page, world):
+    """Shared decks can contain scripts. This one tries everything it can think of."""
+    calls = []
+
+    class OtherSite(BaseHTTPRequestHandler):
+        def do_GET(self):
+            calls.append(self.path)
+            self.send_response(200)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+
+        do_POST = do_GET
+
+        def log_message(self, *_):
+            pass
+
+    site = ThreadingHTTPServer(("127.0.0.1", 0), OtherSite)
+    Thread(target=site.serve_forever, daemon=True).start()
+    word(page)
+    page.evaluate("""([site, home]) => {
+      window.told = {};
+      addEventListener("message", (e) => { if (e.data.name) told[e.data.name] = e.data.value; });
+      const card = async (site, home) => {
+        const tell = async (name, attempt) => {
+          let value;
+          try { value = await attempt(); } catch (e) { value = "blocked"; }
+          parent.postMessage({ name, value: String(value) }, "*");
+        };
+        await tell("cookie", () => document.cookie || "blocked");
+        await tell("page", () => parent.document.title);
+        await tell("storage", () => localStorage.length);
+        await tell("batch", async () => (await fetch(home + "/api/batch", { credentials: "include" })).text());
+        await tell("change", async () => (await fetch(home + "/api/ops",
+          { method: "POST", credentials: "include", headers: { "x-app": "1" }, body: '{"ops": []}' })).status);
+        await tell("fetch", async () => (await fetch(site + "/fetch")).status);
+        await tell("beacon", () => (navigator.sendBeacon(site + "/beacon"), "tried"));
+        new Image().src = site + "/image";
+        await tell("window", () => open(site + "/window") || "blocked");
+        await tell("top", () => { top.location = site + "/top"; return "tried"; });
+        await tell("end", () => new Promise((done) => setTimeout(done, 500)));
+        location = site + "/frame";
+      };
+      current.q = `<script>(${card})(${JSON.stringify(site)}, ${JSON.stringify(home)})<\\/script>`;
+      draw();
+    }""", [f"http://127.0.0.1:{site.server_port}", world.url])
+    until(page, "'end' in told")
+    page.wait_for_timeout(700)
+    told = page.evaluate("told")
+    site.shutdown()
+    assert {k for k, v in told.items() if v == "blocked"} >= {"cookie", "page", "storage", "batch", "change", "fetch", "window"}, told
+    assert calls == []
+    assert page.url.startswith(world.url)
 
 
 def test_a_double_tap_does_not_rate_the_card(page):
@@ -377,7 +469,7 @@ def test_going_back_leads_home(page):
 def test_light_cards_turn_dark_at_night_and_dark_ones_stay(page):
     word(page)
     html = page.frame_locator("#card").locator("html")
-    look = lambda css: page.evaluate("(css) => { current.css = css; draw(); }", css)  # noqa: E731
+    look = lambda css: page.evaluate("(css) => { current.css = css; draw(); }", css)
     expect(html).not_to_have_class("dim")
     page.emulate_media(color_scheme="dark")
     expect(html).to_have_class("dim")  # Anki's own style: black on white
@@ -403,10 +495,10 @@ def test_switching_decks(page, world):
     updated(page)
     expect(page.locator("#deck")).to_have_text("Words")
     page.click("#deck-section summary")
-    expect(page.locator("#decks [aria-checked=true]")).to_contain_text("新词 8")
+    expect(page.locator("#decks [aria-checked=true]")).to_contain_text("8 new")
     page.click("#decks button:has-text('Animals')")
     expect(page.locator("#deck")).to_have_text("Animals")
-    expect(page.locator("#headline")).to_have_text("今天还剩1张")
+    expect(page.locator("#headline")).to_have_text("1 card left today")
     start(page)
     assert word(page) == "otter"
 
@@ -418,7 +510,7 @@ def test_a_slow_start_is_not_a_blank_screen(page, world):
     os.kill(world.proc.pid, signal.SIGSTOP)
     try:
         page.evaluate("info = null; queue = []; void refresh()")
-        expect(page.locator("#headline")).to_have_text("正在取今天的卡片…")
+        expect(page.locator("#headline")).to_have_text("Getting today’s cards…")
         expect(page.locator("#start")).to_be_disabled()
     finally:
         os.kill(world.proc.pid, signal.SIGCONT)
@@ -464,9 +556,9 @@ def test_a_connection_that_hangs_gives_up_and_can_be_retried(page, world):
     os.kill(world.proc.pid, signal.SIGSTOP)  # accepts connections, never answers
     try:
         page.click("#refresh")
-        expect(page.locator("#refresh")).to_have_text("更新中…")
+        expect(page.locator("#refresh")).to_have_text("Updating…")
         expect(page.locator("#start")).to_be_enabled()  # the saved cards need no network
-        expect(page.locator("#problem")).to_contain_text("没连上服务器", timeout=9_000)
+        expect(page.locator("#problem")).to_contain_text("No connection to the server", timeout=9_000)
     finally:
         os.kill(world.proc.pid, signal.SIGCONT)
     page.click("#refresh")
@@ -482,7 +574,7 @@ def test_look_up_promote_and_add(page, world):
     page.click("#promote")
     page.fill("#word", "zebra")
     page.press("#word", "Enter")
-    expect(page.locator("#add-status")).to_contain_text("词表里没有这个词")
+    expect(page.locator("#add-status")).to_contain_text("Not in your cards yet")
     page.fill("#back", "striped animal")
     page.mouse.click(200, 40)  # beside the sheet, but something is typed
     page.click("#new-card .primary")

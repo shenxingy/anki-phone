@@ -3,6 +3,7 @@
 // and keeps those records in an outbox until the server has them.
 
 const $ = (s) => document.querySelector(s);
+const T = TEXT[document.documentElement.dataset.lang] || TEXT[navigator.language.slice(0, 2)] || TEXT.en;
 const store = {
   get(key, fallback) { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } },
   set(key, value) { localStorage.setItem(key, JSON.stringify(value)); },
@@ -178,15 +179,15 @@ async function renew(version) {
 
 // ── numbers ─────────────────────────────────────────────────────────────────
 
-const clock = (ms, seconds) => new Date(ms).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", ...(seconds && { second: "2-digit" }) });
-const when = (ms) => (new Date(ms).toDateString() === new Date().toDateString() ? "" : new Date(ms).toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" }) + " ") + clock(ms, true);
+const locale = navigator.language.startsWith(T.locale.slice(0, 2)) ? navigator.language : T.locale;
+const clock = (ms, timeStyle = "short") => new Date(ms).toLocaleTimeString(locale, { timeStyle });
+const when = (ms) => (new Date(ms).toDateString() === new Date().toDateString() ? "" : new Date(ms).toLocaleDateString(locale, { month: "numeric", day: "numeric" }) + " ") + clock(ms, "medium");
 const make = (tag, props = {}, ...children) => {
   const el = Object.assign(document.createElement(tag), props);
   el.append(...children);
   return el;
 };
-const KIND = { new: "新词", learn: "在学", review: "复习" };
-const parts = (n) => Object.keys(KIND).filter((k) => n[k]).map((k) => `${KIND[k]} ${n[k]}`);
+const parts = (n) => Object.keys(T.count).filter((k) => n[k]).map((k) => T.count[k](n[k]));
 
 function left() {
   const all = [...queue, ...(current ? [current] : [])];
@@ -198,7 +199,6 @@ function left() {
 
 // In minutes, from this person's own pace: "91 cards" alone does not say whether there is time for it.
 const minutes = (n) => (n.new * info.pace.new + n.learn * 1.5 * info.pace.answer + n.review * info.pace.review) / 60;
-const about = (m) => (m < 1 ? "不到 1 分钟" : `约 ${Math.round(m)} 分钟`);
 // A new word comes round about three times on its first day, a known one mostly once.
 const answers = (n) => n.new * 3 + n.learn * 1.5 + n.review * 1.2;
 const sizeFor = (n) => (answers(n) > setSize * 1.25 ? setSize : 0);  // no tiny set left over at the end
@@ -210,22 +210,21 @@ const unfinished = () => round && !round.over && round.done > 0 && Date.now() - 
 
 // What the button that starts a set says.
 function offer(n) {
-  const text = (words, note) => [words, make("small", { textContent: note })];
-  if (!n.total) return text(`再学 ${tenMore()} 个新词`, about(tenMore() * info.pace.new / 60));
-  if (unfinished()) return text("继续这一组", round.size ? `还有 ${round.size - round.done} 张` : `还剩 ${n.total} 张`);
+  const text = (words, note) => [words, " ", make("small", { textContent: note })];
+  if (!n.total) return text(T.learnMore(tenMore()), T.about(tenMore() * info.pace.new / 60));
+  if (unfinished()) return text(T.resume, round.size ? T.toGo(round.size - round.done) : T.left(n.total));
   const size = sizeFor(n);
-  return size ? text(round?.done ? "再背一组" : "背一组", `${size} 张 · ${about(size * info.pace.answer / 60)}`)
-    : text("背完今天的", `${n.total} 张 · ${about(minutes(n))}`);
+  return size ? text(round?.done ? T.another : T.start, `${T.cards(size)} · ${T.about(size * info.pace.answer / 60)}`)
+    : text(T.finish, `${T.cards(n.total)} · ${T.about(minutes(n))}`);
 }
 
-const tomorrow = () => (info.tomorrow ? `明天有 ${info.tomorrow} 个词到期` : "");
-const later = () => (info.later?.count ? `还有 ${info.later.count} 个在学的词，${clock(info.later.at)} 起再出现` : "");
+const tomorrow = () => (info.tomorrow ? T.tomorrow(info.tomorrow) : "");
+const later = () => (info.later?.count ? T.comingBack(info.later.count, clock(info.later.at)) : "");
 
 function problem() {
-  const unsent = outbox.length ? `${outbox.length} 条记录先存在手机里，连上后自动补交` : "";
-  if (link === "offline") return ["没连上服务器", info && `用的是 ${when(info.fetched_at)} 存下的卡片`, unsent].filter(Boolean).join("，");
-  if (info?.sync === "waiting_for_desktop") return "还没有卡片：先在电脑版 Anki 里点一次「同步」，选上传";
-  if (info?.sync === "error") return "和电脑版的同步暂时没成功，复习照常记录";
+  if (link === "offline") return [T.offline, info && T.saved(when(info.fetched_at)), outbox.length && T.unsent(outbox.length)].filter(Boolean).join(T.between);
+  if (info?.sync === "waiting_for_desktop") return T.noCards;
+  if (info?.sync === "error") return T.notSynced;
   return "";
 }
 
@@ -237,53 +236,53 @@ function render() {
   const n = left();
   const busy = link === "loading";
   $("#refresh").disabled = busy;
-  $("#refresh").textContent = busy ? "更新中…" : news || "刷新";
+  $("#refresh").textContent = busy ? T.refreshing : news || T.refresh;
   $("#problem").textContent = problem();
   $("#problem").hidden = busy || !problem();
-  $("#status").textContent = info ? `${when(info.fetched_at)} 更新，记录${outbox.length ? "还没传完" : "都已上传"}` : "";
-  $("#version").textContent = "版本 " + document.documentElement.dataset.version.slice(0, 7);
+  $("#status").textContent = info ? T.status(when(info.fetched_at), outbox.length) : "";
+  $("#version").textContent = T.version + document.documentElement.dataset.version.slice(0, 7);
 
-  $("#headline").replaceChildren(...(n.total ? ["今天还剩", make("b", { textContent: n.total }), "张"]
-    : [busy ? "正在取今天的卡片…"
-      : !info ? "还没取到卡片" : link === "offline" ? "手机里存的都背完了"
-        : info.decks.some((d) => d.id !== info.deck && d.new + d.learn + d.review) ? "这个牌组今天背完了" : "今天的背完了"]));
+  $("#headline").replaceChildren(...(n.total ? T.leftToday(make("b", { textContent: n.total }), n.total)
+    : [busy ? T.loading
+      : !info ? T.nothingYet : link === "offline" ? T.savedDone
+        : info.decks.some((d) => d.id !== info.deck && d.new + d.learn + d.review) ? T.deckDone : T.dayDone]));
   const ready = info && (n.total || (tenMore() && link === "ok"));
   $("#start").disabled = !ready;
-  $("#start").replaceChildren(...(ready ? offer(n) : ["背一组"]));
+  $("#start").replaceChildren(...(ready ? offer(n) : [T.start]));
   for (const id of ["#detail", "#days", "#more", "#deck-section"]) $(id).hidden = !info;
   if (!info) return;
 
-  $("#detail").textContent = n.total ? [about(minutes(n)), ...parts(n)].join(" · ") : tomorrow();
+  $("#detail").textContent = n.total ? [T.about(minutes(n)), ...parts(n)].join(" · ") : tomorrow();
   const today = Date.now() < info.day_ends;
   const tally = store.get("tally", NOTHING);
   const words = tally.words + (today ? info.words_today : 0);
   const fresh = tally.fresh + (today ? info.new_today : 0);
   const spent = Math.max(1, Math.round((tally.ms + (today ? info.ms_today : 0)) / 60_000));
   $("#today").hidden = !words;
-  $("#today").textContent = `已背 ${words} 个词${fresh ? `，其中新学 ${fresh} 个` : ""}，用了 ${spent} 分钟`;
+  $("#today").textContent = T.doneToday(words, fresh, spent);
   $("#later").textContent = later();
   $("#later").hidden = !later();
 
   const week = [...info.week.slice(0, 6), info.week[6] + (today ? tally.words : 0)];
   const most = Math.max(...week, 1);
   $("#week").replaceChildren(...week.map((value, i) => {
-    const day = new Date(info.day_ends - (6.5 - i) * 86400000).toLocaleDateString("zh-CN", { weekday: "narrow" });
+    const day = new Date(info.day_ends - (6.5 - i) * 86400000).toLocaleDateString(locale, { weekday: "narrow" });
     const bar = make("i");
     bar.style.height = Math.round(48 * value / most) + "px";
-    return make("li", { className: i === 6 ? "today" : "" }, value || "", bar, i === 6 ? "今天" : day);
+    return make("li", { className: i === 6 ? "today" : "" }, value || "", bar, i === 6 ? T.today : day);
   }));
-  $("#active").textContent = `每天背的词。最近 7 天背了 ${week.filter(Boolean).length} 天`;
+  $("#active").textContent = T.active(week.filter(Boolean).length);
 
   $("#more").hidden = !unseen();
-  $("#planned").textContent = `还有 ${n.new} 个`;
+  $("#planned").textContent = T.planned(n.new);
   $("#fewer").disabled = !n.new;
   $("#extra").disabled = n.new >= unseen();
-  $("#cost").textContent = `每 10 个约 ${Math.max(1, Math.round(info.pace.new / 6))} 分钟，之后几天还会再复习。只改今天的。`;
+  $("#cost").textContent = T.cost(Math.max(1, Math.round(info.pace.new / 6)));
 
   $("#deck-section").hidden = info.decks.length < 2;
   $("#deck").textContent = info.decks.find((d) => d.id === info.deck)?.name || "";
   $("#decks").replaceChildren(...info.decks.map((d) => {
-    const row = make("button", { onclick: () => pick(d.id) }, make("b", { textContent: d.name }), make("small", { textContent: parts(d.id === info.deck ? n : d).join(" · ") || "今天的背完了" }));
+    const row = make("button", { onclick: () => pick(d.id) }, make("b", { textContent: d.name }), make("small", { textContent: parts(d.id === info.deck ? n : d).join(" · ") || T.dayDone }));
     row.setAttribute("role", "radio");
     row.setAttribute("aria-checked", d.id === info.deck);
     return row;
@@ -293,7 +292,7 @@ function render() {
 async function refresh() {
   await load();
   if (link === "loading") return;  // a newer one is on its way
-  news = link === "ok" ? "已更新" : "没连上";
+  news = link === "ok" ? T.refreshed : T.notRefreshed;
   render();
   clearTimeout(newsTimer);
   newsTimer = setTimeout(() => { news = ""; render(); }, 2000);
@@ -364,7 +363,7 @@ function next(loaded = false) {
   if (held) { held.hold = 0; flushQuietly(); }
   side = "q";
   shownAt = Date.now();
-  $("#known").textContent = current.kind === "new" ? "早就会，换一个新词" : "早就会，别再出现";
+  $("#known").textContent = current.kind === "new" ? T.knownNew : T.known;
   lay("card");
   draw();
   play(current.q_audio);
@@ -391,34 +390,34 @@ function renderRound() {
   const part = round.over ? 1 : round.size ? round.done / round.size : round.done / (round.done + answers(n) || 1);
   $("#bar i").style.transform = `scaleX(${part})`;
   $("#bar").setAttribute("aria-valuenow", Math.round(part * 100));
-  $("#progress").replaceChildren(...(current ? [round.size ? `${round.done + 1} / ${round.size}` : `还剩 ${n.total} 张`, make("small", { textContent: KIND[current.kind] })] : []));
+  $("#progress").replaceChildren(...(current ? [round.size ? `${round.done + 1} / ${round.size}` : T.left(n.total), " ", make("small", { textContent: T.kind[current.kind] })] : []));
   $("#notice").hidden = link !== "offline";
   $("#notice").textContent = problem();
   if (!round.over) return;
 
   const stored = queue.length + waiting.length;
   const cut = link === "offline" && !stored;
-  $("#done-title").textContent = cut ? "手机里存的都背完了" : n.total ? "这一组背完了" : "今天的背完了";
+  $("#done-title").textContent = cut ? T.savedDone : n.total ? T.setDone : T.dayDone;
   const secs = Math.round(round.ms / 1000);
   $("#result").hidden = !round.done;
-  $("#result").textContent = `${round.done} 张，用了 ${secs < 60 ? "" : `${Math.floor(secs / 60)} 分 `}${secs % 60} 秒。记得 ${round.done - round.forgot}，忘了 ${round.forgot}`;
+  $("#result").textContent = T.result(round.done, round.forgot, Math.floor(secs / 60), secs % 60);
   const missed = Object.values(round.missed);
   $("#missed").hidden = !missed.length;
-  $("#missed").replaceChildren("没记住的：", make("b", { textContent: missed.join("、") }));
-  $("#ahead").textContent = n.total ? `今天还剩 ${n.total} 张，${about(minutes(n))}` : [later(), tomorrow()].filter(Boolean).join("。");
+  $("#missed").replaceChildren(T.missed, make("b", { textContent: missed.join(T.comma) }));
+  $("#ahead").textContent = n.total ? T.ahead(n.total, T.about(minutes(n))) : [later(), tomorrow()].filter(Boolean).join(T.fullStop);
   // While there is something left, going on comes first. Once the day is done, stopping does.
   const more = !cut && (n.total || (tenMore() && link !== "offline"));
   $("#again").hidden = !more;
   if (more) $("#again").replaceChildren(...offer(n));
   $("#again").className = n.total ? "wide primary" : "wide secondary";
-  $("#stop").textContent = n.total ? "先到这里" : "回首页";
+  $("#stop").textContent = n.total ? T.stopHere : T.goHome;
   $("#stop").className = more && n.total ? "wide secondary" : "wide primary";
 }
 
 // Always a new frame. Loading the next card into the same one would add a step to the browser's history,
 // and going back would leaf through old cards instead of leading home.
 function frame(id, card, which) {
-  const el = make("iframe", { id, title: "卡片", srcdoc: page(card, which) });
+  const el = make("iframe", { id, title: T.card, srcdoc: page(card, which) });
   el.setAttribute("sandbox", "allow-scripts");
   return el;
 }
@@ -440,12 +439,9 @@ function draw() {
   label();
 }
 
-const UNITS = { s: "秒", m: "分钟", h: "小时", d: "天", mo: "个月", y: "年" };
-const inWords = (text) => text.replace(/^<?([\d.]+)(mo|[smhdy])$/, (_, n, unit) => `${n} ${UNITS[unit]}后`);
-
 function label() {
   document.querySelectorAll("#ratings button").forEach((b, i) => {
-    b.querySelector("small").textContent = inWords(current.buttons[i].label);
+    b.querySelector("small").textContent = T.interval(current.buttons[i].label);
   });
 }
 
@@ -624,22 +620,23 @@ function resetAdd(status = "") {
   found = null;
   $("#preview").hidden = $("#promote").hidden = $("#new-card").hidden = true;
   $("#add-status").textContent = status;
+  $("#new-card button").textContent = T.addTo(info?.add_deck);
 }
 
 async function lookup(event) {
   event.preventDefault();
-  resetAdd("在查…");
+  resetAdd(T.looking);
   try {
     const hit = await api("lookup?w=" + encodeURIComponent($("#word").value.trim()));
-    resetAdd(hit.found ? "" : "词表里没有这个词，可以自己加一张");
+    resetAdd(hit.found ? "" : T.notFound);
     if (!hit.found) { $("#new-card").hidden = false; return; }
     found = hit.card;
     $("#preview").replaceWith(frame("preview", hit.card, "a"));
     $("#promote").hidden = !(hit.is_new || hit.suspended);
-    if (!hit.is_new && !hit.suspended) $("#add-status").textContent = "这个词已经在学了";
+    if (!hit.is_new && !hit.suspended) $("#add-status").textContent = T.learning;
   } catch (err) {
     if (err.message === "login") return $("#add").close();
-    resetAdd("现在连不上，查不了词表；可以先写下来");
+    resetAdd(T.findOffline);
     $("#new-card").hidden = false;
   }
 }
@@ -648,7 +645,7 @@ function promote() {
   push({ type: "promote", card: found.id });
   flushQuietly();
   $("#word").value = "";
-  resetAdd("排好了，下一批新词里就有它");
+  resetAdd(T.promoted);
 }
 
 function addCard(event) {
@@ -656,10 +653,17 @@ function addCard(event) {
   push({ type: "add", front: $("#word").value.trim(), back: $("#back").value.trim() });
   flushQuietly();
   $("#word").value = $("#back").value = "";
-  resetAdd("加好了，在「我的生词」里");
+  resetAdd(T.added(info?.add_deck));
 }
 
 // ── wiring ──────────────────────────────────────────────────────────────────
+
+document.documentElement.lang = T.locale;
+document.title = $("meta[name=apple-mobile-web-app-title]").content = T.app;  // the name under the home screen icon
+if (T === TEXT.zh) $("link[rel=manifest]").href = "/manifest.zh.webmanifest";
+for (const el of document.querySelectorAll("[data-text]")) el.textContent = T[el.dataset.text];
+for (const el of document.querySelectorAll("[data-label]")) el.setAttribute("aria-label", T[el.dataset.label]);
+for (const el of document.querySelectorAll("[data-hint]")) el.placeholder = T[el.dataset.hint];
 
 function show(name) {
   view = name;
@@ -678,8 +682,8 @@ async function pair(code) {
     show("home");
   } catch (err) {
     show("login");
-    $("#login-error").textContent = err.message === "wrong code" ? "配对码不对，或者已经用过、过期了"
-      : err.message.startsWith("too many") ? "试太多次了，等 10 分钟" : "连不上服务器";
+    $("#login-error").textContent = err.message === "wrong code" ? T.badCode
+      : err.message.startsWith("too many") ? T.locked : T.unreachable;
     return;
   }
   await refresh();
@@ -718,7 +722,7 @@ for (const id of ["#open-add", "#home-add"]) {
 let pullFrom = null;
 $("#scroll").addEventListener("touchstart", (e) => { pullFrom = link !== "loading" && $("#scroll").scrollTop <= 0 ? e.touches[0].clientY : null; }, { passive: true });
 $("#scroll").addEventListener("touchmove", (e) => {
-  if (pullFrom !== null) $("#refresh").textContent = e.touches[0].clientY - pullFrom > 80 ? "松开就刷新" : "刷新";
+  if (pullFrom !== null) $("#refresh").textContent = e.touches[0].clientY - pullFrom > 80 ? T.release : T.refresh;
 }, { passive: true });
 $("#scroll").addEventListener("touchend", (e) => {
   if (pullFrom !== null && e.changedTouches[0].clientY - pullFrom > 80) refresh();

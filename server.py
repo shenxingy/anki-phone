@@ -35,8 +35,10 @@ from pathlib import Path
 import uvicorn
 from anki import scheduler_pb2 as sp
 from anki.collection import Collection
+from anki.stdmodels import get_stock_notetypes
 from anki.utils import ids2str
 from starlette.applications import Starlette
+from starlette.exceptions import HTTPException
 from starlette.middleware import Middleware
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.requests import Request
@@ -52,16 +54,29 @@ PORT = int(os.environ.get("ANKI_PHONE_PORT", "8088"))
 SYNC_PORT = int(os.environ.get("ANKI_PHONE_SYNC_PORT", "8090"))
 SYNC_EVERY = float(os.environ.get("ANKI_PHONE_SYNC_EVERY", "120"))  # seconds
 INSECURE = os.environ.get("ANKI_PHONE_INSECURE_COOKIE") == "1"  # plain-http testing only
-ADD_DECK = os.environ.get("ANKI_PHONE_ADD_DECK", "我的生词")
+ADD_DECK = os.environ.get("ANKI_PHONE_ADD_DECK", "My cards")
+LANGUAGE = os.environ.get("ANKI_PHONE_LANGUAGE", "auto")  # a block in static/text.js, or whatever the phone is set to
 
 COOKIE = "anki_phone"
 CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"  # no look-alikes
 CODE_MINUTES = 10
-MAX_INLINE = 1_500_000
-PLAY_TAG = re.compile(r"\[anki:play:[qa]:\d+\]|\[\[type:[^\]]*\]\]")
+MAX_PICTURE = 1_500_000  # bytes; a bigger one is not shown
+MAX_BATCH = 4_000_000  # characters, nearly all of them pictures; the phone comes back for the rest
+PLAY_TAG = re.compile(r"\[anki:play:[qa]:\d+\]")
+TYPE_TAG = re.compile(r"\[\[type:([^\]]*:)?([^\]:]*)\]\]")
+SOUND_TAG = re.compile(r"\[sound:[^\]]*\]")
 CSS_IMPORT = re.compile(r"""@import\s+(?:url\()?\s*['"]?([^'")\s;]+)['"]?\s*\)?\s*;?""")
 CSS_URL = re.compile(r"""url\(\s*['"]?([^'")]+)['"]?\s*\)""")
-IMG_SRC = re.compile(r"""(<img\b[^>]*?\bsrc\s*=\s*)(["'])(.*?)\2""", re.I | re.S)
+IMG_SRC = re.compile(r"""(<img\b[^>]*?\bsrc\s*=\s*)(["'])(.*?)\2""", re.IGNORECASE | re.DOTALL)
+
+
+def file_in(folder: Path, name: str) -> Path | None:
+    """The file of that name right in the folder. Names come from cards and from strangers."""
+    try:
+        path = (folder / name).resolve()
+        return path if path.parent == folder and path.is_file() else None
+    except (OSError, ValueError):  # too long for any file, or not a name at all
+        return None
 
 
 # ── secrets ──────────────────────────────────────────────────────────────────
@@ -90,8 +105,6 @@ def setup() -> None:
 
 def pair(address: str) -> None:
     """Print a sign-in link that works once. There is no password to remember or leak."""
-    if not (DATA / "secrets.json").exists():
-        sys.exit("run setup first")
     code = "".join(secrets.choice(CODE_ALPHABET) for _ in range(8))
     digest = hashlib.sha256(code.encode()).hexdigest()
     write_private(DATA / "pairing.json", {"code_hash": digest, "expires": time.time() + CODE_MINUTES * 60})
@@ -196,7 +209,7 @@ class Phone:
         walk(self.col.sched.deck_due_tree(), "")
         return [d for d in found if d["total"]]
 
-    def batch(self, deck: int | None, limit: int) -> dict:
+    def batch(self, deck: int | None, limit: int = 100) -> dict:
         state = self.sync()
         decks = self.decks()
         ids = [int(d["id"]) for d in decks]
@@ -219,8 +232,12 @@ class Phone:
             self.col.decks.select(deck)
             queued = self.col.sched.get_queued_cards(fetch_limit=limit)
             kinds = {0: "new", 1: "learn", 2: "review"}
+            size = 0
             for item in queued.cards:
                 payload = self.card(item.card.id, item.states)
+                size += len(payload["q"]) + len(payload["a"])
+                if cards and size > MAX_BATCH:
+                    break
                 css = payload.pop("css")
                 if css not in styles:
                     styles.append(css)
@@ -244,6 +261,7 @@ class Phone:
             "sync": state,
             "deck": str(deck) if deck is not None else None,
             "decks": decks,
+            "add_deck": ADD_DECK,
             "cards": cards,
             "styles": styles,
             "new_left": new_left,
@@ -286,15 +304,22 @@ class Phone:
         name = card.note().fields[card.note_type()["sortf"]]
         return {
             "id": str(cid),
-            "word": html.unescape(re.sub(r"\[sound:[^\]]*\]|<[^>]*>", "", name)).strip()[:60],
+            "word": html.unescape(re.sub(r"<[^>]*>", "", SOUND_TAG.sub("", name))).strip()[:60],
             "ord": card.ord + 1,
             "css": self._inline_css(card.note_type()["css"]),
-            "q": self._inline_html(out.question_text),
-            "a": self._inline_html(out.answer_text),
+            "q": self._inline_html(TYPE_TAG.sub("", out.question_text)),
+            "a": self._inline_html(TYPE_TAG.sub(lambda m: self._typed(card, *m.groups()), out.answer_text)),
             "q_audio": [t.filename for t in out.question_av_tags if hasattr(t, "filename")],
             "a_audio": [t.filename for t in out.answer_av_tags if hasattr(t, "filename")],
             "buttons": self.buttons(cid, states),
         }
+
+    def _typed(self, card, filters: str | None, field: str) -> str:
+        """The phone has no box to type in, but the answer side still has to say what is right."""
+        text = dict(card.note().items()).get(field, "")
+        if "cloze:" in (filters or ""):
+            text = self.col.extract_cloze_for_typing(text, card.ord + 1)
+        return SOUND_TAG.sub("", text)
 
     def buttons(self, cid: int, states=None) -> list[dict]:
         states = states or self.col._backend.get_scheduling_states(cid)
@@ -323,14 +348,13 @@ class Phone:
     # media ------------------------------------------------------------------
 
     def media_file(self, name: str) -> Path | None:
-        path = (self.media / name).resolve()
-        return path if path.parent == self.media and path.is_file() else None
+        return file_in(self.media, name)
 
     def _data_uri(self, name: str) -> str | None:
-        if re.match(r"[a-z][a-z0-9+.-]*:|//", name, re.I):
+        if re.match(r"[a-z][a-z0-9+.-]*:|//", name, re.IGNORECASE):
             return None
         path = self.media_file(urllib.request.unquote(name))
-        if not path or path.stat().st_size > MAX_INLINE:
+        if not path or path.stat().st_size > MAX_PICTURE:
             return None
         mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
         return f"data:{mime};base64,{base64.b64encode(path.read_bytes()).decode()}"
@@ -357,7 +381,7 @@ class Phone:
 
         text = IMG_SRC.sub(image, PLAY_TAG.sub("", text))
         return re.sub(
-            r"(<style[^>]*>)(.*?)(</style>)", lambda m: m[1] + self._inline_css(m[2]) + m[3], text, flags=re.S | re.I
+            r"(<style[^>]*>)(.*?)(</style>)", lambda m: m[1] + self._inline_css(m[2]) + m[3], text, flags=re.DOTALL | re.IGNORECASE
         )
 
     # writing ----------------------------------------------------------------
@@ -376,7 +400,7 @@ class Phone:
             try:
                 res = handlers[op["type"]](op)
             except Exception as exc:  # noqa: BLE001 - one bad op must not block the rest
-                log.warning("op %s failed: %s", op.get("type"), exc)
+                log.warning("this was not applied: %s because: %s", op, exc)  # the phone lets go of it now
                 res = {"status": "failed", "error": str(exc)}
             res["uid"] = uid
             self.ops.execute("insert into ops values (?, ?, ?)", (uid, int(time.time()), json.dumps(res)))
@@ -385,12 +409,9 @@ class Phone:
         return results
 
     def _drop_queue(self) -> None:
-        """Anki only takes answers for the top card while a queue is cached.
-        Switching decks drops that cache, and then any card can be answered."""
-        current = self.col.decks.get_current_id()
-        other = next(d.id for d in self.col.decks.all_names_and_ids() if d.id != current)
-        self.col.decks.select(other)
-        self.col.decks.select(current)
+        """While Anki has a queue cached it only takes answers for the card on top, and the phone's come in any order.
+        Every statement but a select drops that cache; this one changes nothing."""
+        self.col.db.execute("pragma data_version")
 
     def _answer(self, op: dict) -> dict:
         cid, rating = int(op["card"]), int(op["rating"])
@@ -406,8 +427,7 @@ class Phone:
         latest = self.col.db.scalar("select max(id) from revlog where cid = ?", cid)
         if latest and latest >= at:
             return {"status": "superseded"}  # reviewed later somewhere else
-        if self.col.decks.count() > 1:
-            self._drop_queue()
+        self._drop_queue()
         states = self.col._backend.get_scheduling_states(cid)
         self.col.sched.answer_card(
             sp.CardAnswer(
@@ -447,13 +467,22 @@ class Phone:
         front, back = (str(op.get(k, "")).strip() for k in ("front", "back"))
         if not front:
             raise ValueError("empty card")
-        basic = self.col.models.by_name("Basic") or next(
-            m for m in self.col.models.all() if len(m["flds"]) == 2 and len(m["tmpls"]) == 1 and m["type"] == 0
-        )
-        note = self.col.new_note(basic)
+        note = self.col.new_note(self._basic())
         note.fields[0], note.fields[1] = (html.escape(s).replace("\n", "<br>") for s in (front, back))
         self.col.add_note(note, self.col.decks.id(ADD_DECK))
         return {"status": "ok"}
+
+    def _basic(self) -> dict:
+        """A plain front and back. Its name depends on the desktop's language, and it may have been deleted."""
+        models = self.col.models
+        named = models.by_name("Basic")
+        if named and len(named["flds"]) > 1:
+            return named
+        for m in models.all():
+            if len(m["flds"]) == 2 and len(m["tmpls"]) == 1 and m["type"] == 0:
+                return m
+        _, stock = get_stock_notetypes(self.col)[0]
+        return models.get(models.add_dict(stock(self.col)).id)
 
 
 # ── web ──────────────────────────────────────────────────────────────────────
@@ -503,11 +532,27 @@ async def on_worker(request: Request, fn, *args):
     return await asyncio.get_running_loop().run_in_executor(request.app.state.pool, fn, *args)
 
 
+async def read_json(request: Request, limit: int) -> dict:
+    """Anyone can reach the sign-in, so nothing is read without a limit."""
+    data = bytearray()
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > limit:
+            raise HTTPException(413)
+    try:
+        value = json.loads(data)
+    except (ValueError, RecursionError):
+        value = None
+    if not isinstance(value, dict):
+        raise HTTPException(400)
+    return value
+
+
 async def login(request: Request) -> Response:
     now = time.time()
     if sum(t > now - 600 for t in failures) >= 8:
         return JSONResponse({"error": "too many attempts, wait 10 minutes"}, 429)
-    if not redeem(str((await request.json()).get("code", ""))[:40]):
+    if not redeem(str((await read_json(request, 1000)).get("code", ""))[:40]):
         failures.append(now)
         return JSONResponse({"error": "wrong code"}, 403)
     return sign_in(JSONResponse({"ok": True}), request.app.state.conf)
@@ -516,9 +561,8 @@ async def login(request: Request) -> Response:
 @guarded
 async def get_batch(request: Request) -> Response:
     deck = request.query_params.get("deck", "")
-    limit = min(int(request.query_params.get("limit", 100)), 300)
     phone = request.app.state.phone
-    batch = await on_worker(request, phone.batch, int(deck) if deck.isdigit() else None, limit)
+    batch = await on_worker(request, phone.batch, int(deck) if deck.isdigit() else None)
     running, state = request.query_params.get("app", "")[:12], request.app.state
     if running != state.seen_version:  # tells a phone stuck on an old version from a real bug
         log.info("a phone runs version %r, current is %r", running, state.version)
@@ -534,7 +578,7 @@ async def get_lookup(request: Request) -> Response:
 
 @guarded
 async def post_ops(request: Request) -> Response:
-    ops = (await request.json())["ops"][:1000]
+    ops = (await read_json(request, 10_000_000)).get("ops", [])[:1000]
     phone = request.app.state.phone
     results = await on_worker(request, phone.apply, ops)
     request.app.state.pool.submit(phone.sync)  # hand it to the sync server right away
@@ -548,7 +592,7 @@ async def get_media(request: Request) -> Response:
         return Response(status_code=404)
     # Never let a media file run as a page on this origin.
     headers = {"Cache-Control": "private, max-age=31536000", "Content-Security-Policy": "sandbox; default-src 'none'"}
-    return FileResponse(path, headers=headers)
+    return FileResponse(path, headers={**headers, "X-Content-Type-Options": "nosniff"})
 
 
 def build_page() -> tuple[str, str]:
@@ -556,12 +600,14 @@ def build_page() -> tuple[str, str]:
     text = (STATIC / "index.html").read_text("utf8")
     for tag, name, inline in (
         ('<link rel="stylesheet" href="/style.css">', "style.css", "<style>\n{}</style>"),
+        ('<script src="/text.js"></script>', "text.js", "<script>\n{}</script>"),
         ('<script src="/app.js"></script>', "app.js", "<script>\n{}</script>"),
     ):
         assert tag in text, tag
         text = text.replace(tag, inline.format((STATIC / name).read_text("utf8")))
+    text = text.replace("<html", f'<html data-lang="{html.escape(LANGUAGE)}"', 1)
     version = hashlib.sha256(text.encode()).hexdigest()[:12]
-    return text.replace('<html lang="zh-CN">', f'<html lang="zh-CN" data-version="{version}">'), version
+    return text.replace("<html", f'<html data-version="{version}"', 1), version
 
 
 async def index(request: Request) -> Response:
@@ -571,8 +617,8 @@ async def index(request: Request) -> Response:
 
 async def static(request: Request) -> Response:
     name = request.path_params["name"]
-    path = (STATIC / name).resolve()
-    if path.parent != STATIC or not path.is_file():
+    path = file_in(STATIC, name)
+    if not path:
         return Response(status_code=404)
     headers = {"Cache-Control": "no-cache", "Content-Security-Policy": CSP, "Referrer-Policy": "no-referrer"}
     kind = "application/manifest+json" if path.suffix == ".webmanifest" else None
@@ -651,9 +697,11 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     if sys.argv[1:] == ["setup"]:
         setup()
-    elif sys.argv[1:2] == ["pair"] and len(sys.argv) == 3:
-        pair(sys.argv[2])
-    elif sys.argv[1:]:
+    elif sys.argv[1:] and not (sys.argv[1] == "pair" and len(sys.argv) == 3):
         sys.exit("usage: server.py [setup | pair https://your.address]")
+    elif not (DATA / "secrets.json").exists():
+        sys.exit(f"nothing in {DATA} yet; run this first: {sys.executable} server.py setup")
+    elif sys.argv[1:]:
+        pair(sys.argv[2])
     else:
         uvicorn.run(app, host="127.0.0.1", port=PORT, access_log=False)
