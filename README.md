@@ -59,6 +59,21 @@ Both services listen on localhost only. Put an HTTPS reverse proxy or tunnel in 
 | `/sync/*`, `/msync/*` | `127.0.0.1:8090` |
 | everything else | `127.0.0.1:8088` |
 
+For example, with a [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/),
+which needs no open ports at home:
+
+```yaml
+tunnel: <tunnel-id>
+credentials-file: /path/to/<tunnel-id>.json
+ingress:
+  - hostname: anki.example.com
+    path: ^/m?sync/
+    service: http://127.0.0.1:8090
+  - hostname: anki.example.com
+    service: http://127.0.0.1:8088
+  - service: http_status:404
+```
+
 HTTPS is required: the session cookie is `Secure`, and browsers only allow offline storage on secure origins.
 
 ## Settings
