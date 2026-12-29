@@ -211,16 +211,71 @@ def test_a_finished_learning_step_is_not_answered_again(world):
     assert [r["status"] for r in results] == ["ok", "ok", "superseded"]
 
 
-def test_progress_counts_days_and_streak(world):
+def past_review(col, card, days_ago, i=0, ms=900):
+    stamp = (col.sched.day_cutoff - days_ago * 86400 - 3600 * 5) * 1000 + i
+    col.db.execute("insert into revlog values (?, ?, -1, 3, 1, 1, 2500, ?, 1)", stamp, card, ms)
+    col.set_config("touched", stamp)  # a bare insert does not mark the collection as changed
+
+
+def test_progress_counts_words_per_day(world):
     col = world.desktop
-    card = col.db.scalar("select id from cards limit 1")
-    ends = col.sched.day_cutoff
-    for ago, times in ((1, 3), (2, 1), (4, 2)):  # nothing yet today, a gap three days ago
-        for i in range(times):
-            stamp = (ends - ago * 86400 - 3600 * 5) * 1000 + i
-            col.db.execute("insert into revlog values (?, ?, -1, 3, 1, 1, 2500, 900, 1)", stamp, card)
-    col.set_config("touched", True)  # a bare insert does not mark the collection as changed
+    cards = col.db.list("select id from cards limit 3")
+    for ago, words, times in ((1, 3, 2), (2, 1, 1), (4, 2, 1)):  # nothing yet today, a gap three days ago
+        for card in cards[:words]:
+            for i in range(times):
+                past_review(col, card, ago, card % 1000 * 10 + i)
     world.desktop_sync()
-    batch = world.client().get(f"{world.url}/api/batch").json()
-    assert batch["week"] == [0, 0, 2, 0, 1, 3, 0]
-    assert (batch["streak"], batch["done_today"], batch["new_today"]) == (2, 0, 0)
+    now = batch(world.client(), world)
+    assert now["week"] == [0, 0, 2, 0, 1, 3, 0]
+    assert (now["words_today"], now["new_today"], now["ms_today"]) == (0, 0, 0)
+    assert now["pace"] == {"new": 30, "review": 8, "answer": 8}  # too little to go by, so the usual
+
+
+def test_pace_comes_from_the_persons_own_reviews(world):
+    col = world.desktop
+    basic = col.models.by_name("Basic")
+    for i in range(30):
+        note = col.new_note(basic)
+        note.fields[:] = [f"extra{i}", "x"]
+        col.add_note(note, col.decks.id("Words"))
+    for i, card in enumerate(col.db.list("select id from cards")):
+        past_review(col, card, 5, i * 10, ms=4000)  # twice on its first day, once on a later one
+        past_review(col, card, 5, i * 10 + 1, ms=6000)
+        past_review(col, card, 3, i * 10, ms=5000)
+        past_review(col, card, 40, i * 10, ms=60_000) if i == 0 else None  # long ago, so not today's pace
+    world.desktop_sync()
+    pace = batch(world.client(), world)["pace"]
+    assert pace["new"] == 10 and pace["answer"] == 5 and 5 <= pace["review"] < 5.2
+
+
+def test_todays_new_words_can_be_raised_and_taken_back(world):
+    client = world.client()
+    col = world.desktop
+    conf = col.decks.config_dict_for_deck_id(col.decks.id("Words"))
+    conf["new"]["perDay"] = 3
+    col.decks.update_config(conf)
+    world.desktop_sync()
+    now = batch(client, world)
+    new = lambda: batch(client, world)["decks"][0]["new"]  # noqa: E731
+    more = lambda count, **kw: send(client, world, op("more", deck=now["deck"], count=count, **kw))[0]["status"]  # noqa: E731
+    assert (new(), now["new_left"]) == (3, 8)
+    assert (more(4), new()) == ("ok", 7)
+    assert (more(-4), new()) == ("ok", 3)
+    assert (more(-3), new()) == ("ok", 0)
+    assert (more(2), new()) == ("ok", 2)
+    yesterday = int(time.time() * 1000) - 25 * 3_600_000
+    assert (more(5, at=yesterday), new()) == ("superseded", 2)  # it was about a day that is over
+
+
+def test_a_batch_says_what_is_left_for_later(world):
+    client = world.client()
+    now = batch(client, world)
+    assert [c["word"] for c in now["cards"]][:2] == ["apple", "brave"]
+    assert now["tomorrow"] == 0 and not any(c["today"] for c in now["cards"])
+    cards = [c["id"] for c in now["cards"]]
+    send(client, world, op("answer", card=cards[0], rating=2), op("answer", card=cards[1], rating=2))
+    send(client, world, op("answer", card=cards[1], rating=2))  # done with the steps, back in a day
+    now = batch(client, world)
+    assert now["tomorrow"] == 1
+    assert (now["words_today"], now["new_today"]) == (2, 2)
+    assert {c["word"]: c["today"] for c in now["cards"]}["apple"] is True

@@ -29,37 +29,37 @@
       <h1>背单词</h1>
       <button id="refresh" class="quiet">刷新</button>
     </header>
-    <p id="status" role="status"></p>
+    <p id="problem" class="notice" role="status" hidden></p>
 
     <section aria-label="今天">
       <h2 id="headline"></h2>
+      <p id="detail"></p>
+      <p id="today" hidden></p>
       <p id="later" hidden></p>
-      <dl id="stats">
-        <div><dt>今天复习</dt><dd id="s-done">–</dd></div>
-        <div><dt>今天新学</dt><dd id="s-new">–</dd></div>
-        <div><dt>连续天数</dt><dd id="s-streak">–</dd></div>
-      </dl>
-      <ol id="week" aria-label="最近 7 天的复习次数"></ol>
+    </section>
+
+    <section id="days" aria-label="最近 7 天">
+      <ol id="week" aria-label="每天背了几个词"></ol>
+      <p id="active"></p>
     </section>
 
     <section id="more" hidden>
-      <h3>今天多学几个新词</h3>
-      <div class="row">
-        <button class="secondary" data-count="10">+10 个</button>
-        <button class="secondary" data-count="20">+20 个</button>
-        <button class="secondary" data-count="50">+50 个</button>
+      <h3>今天的新词</h3>
+      <div class="stepper">
+        <button id="fewer" class="secondary" aria-label="少学 10 个">−10</button>
+        <output id="planned"></output>
+        <button id="extra" class="secondary" aria-label="多学 10 个">+10</button>
       </div>
-      <p id="more-note" role="status"></p>
+      <p id="cost"></p>
     </section>
 
-    <section id="deck-section">
-      <h3>背哪个牌组</h3>
-      <div id="decks" role="radiogroup" aria-label="牌组"></div>
-    </section>
-
-    <section>
+    <section id="rest">
       <button id="home-add" class="secondary wide">查词 / 加生词</button>
-      <p id="version"></p>
+      <details id="deck-section">
+        <summary>牌组：<b id="deck"></b></summary>
+        <div id="decks" role="radiogroup" aria-label="牌组"></div>
+      </details>
+      <p id="about"><span id="status"></span><span id="version"></span></p>
     </section>
   </div>
   <footer><button id="start" class="primary wide"></button></footer>
@@ -68,26 +68,32 @@
 <div id="app" class="screen" hidden>
   <header>
     <button id="go-home" class="quiet">‹ 首页</button>
-    <span id="counts" aria-label="剩余：新词、学习中、复习"></span>
-    <button id="undo" class="icon" aria-label="撤销上一张" disabled>↩</button>
-    <button id="open-add" class="icon" aria-label="查词或加卡">＋</button>
+    <p id="progress"></p>
+    <span class="end">
+      <button id="undo" class="quiet" disabled>撤销</button>
+      <button id="open-add" class="quiet">查词</button>
+    </span>
   </header>
-  <p id="notice" role="status" hidden></p>
+  <div id="bar" role="progressbar" aria-label="这一组的进度"><i></i></div>
+  <p id="notice" class="notice" role="status" hidden></p>
 
   <main>
-    <iframe id="card" title="卡片" sandbox="allow-scripts" hidden></iframe>
+    <div id="stage" hidden></div>
+    <div id="wait" class="center" hidden><p>正在取后面的卡片…</p></div>
     <div id="done" class="center" hidden>
-      <h2>这一组背完了</h2>
-      <p>正在取下一组…</p>
+      <h2 id="done-title"></h2>
+      <p id="result"></p>
+      <p id="missed"></p>
+      <p id="ahead"></p>
     </div>
   </main>
 
   <footer id="controls" hidden>
     <div class="tools">
       <button id="known" class="quiet"></button>
-      <button id="play" class="quiet">▶ 发音</button>
+      <button id="play" class="quiet"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6v4h3l4 3.5v-11L5 6z"/><path d="M11 5.5a3.5 3.5 0 0 1 0 5M12.8 3.5a6.3 6.3 0 0 1 0 9"/></svg>发音</button>
     </div>
-    <button id="show" class="primary">显示答案</button>
+    <button id="show" class="primary wide">显示答案</button>
     <div id="ratings" hidden>
       <button data-rating="0" class="again"><b>忘了</b><small></small></button>
       <button data-rating="1" class="hard"><b>吃力</b><small></small></button>
@@ -95,21 +101,25 @@
       <button data-rating="3" class="easy"><b>轻松</b><small></small></button>
     </div>
   </footer>
+  <footer id="after" hidden>
+    <button id="again" class="wide"></button>
+    <button id="stop" class="wide"></button>
+  </footer>
 </div>
 
 <dialog id="add">
   <form id="lookup">
-    <input id="word" placeholder="输入一个生词" aria-label="生词" autocapitalize="off" autocomplete="off" required>
+    <input id="word" placeholder="输入一个生词" aria-label="生词" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="search" required>
     <button class="primary">查</button>
-    <button type="button" id="close-add" class="icon" aria-label="关闭">✕</button>
-  </form>
-  <iframe id="preview" title="词条" sandbox="allow-scripts" hidden></iframe>
-  <button id="promote" class="primary" hidden>排到新词最前面</button>
-  <form id="new-card" hidden>
-    <textarea id="back" rows="4" placeholder="词表里没有这个词。写上意思或你看到的那句话" aria-label="背面"></textarea>
-    <button class="primary">加进我的生词</button>
+    <button type="button" id="close-add" class="icon" aria-label="关闭"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg></button>
   </form>
   <p id="add-status" role="status"></p>
+  <div id="preview" hidden></div>
+  <button id="promote" class="primary" hidden>排到新词最前面</button>
+  <form id="new-card" hidden>
+    <textarea id="back" rows="4" placeholder="意思，或你看到的那句话" aria-label="背面"></textarea>
+    <button class="primary">加进我的生词</button>
+  </form>
 </dialog>
 
 <script src="/app.js"></script>

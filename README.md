@@ -7,11 +7,15 @@ Self-hosted, no app store, no AnkiWeb account.
 - **Works offline.** Cards and audio are saved on the phone. Ratings are kept there with their original
   timestamps and handed in when the server is reachable again.
 - **Two-way sync with the desktop.** The desktop app syncs with your server through its normal Sync button.
-- **A home screen.** What is left today, the last seven days, your decks, when it last updated, and
-  10, 20 or 50 extra new cards for today whenever you want them.
+- **Says how long it takes.** The home screen turns the cards left today into minutes, using your own pace
+  over the last 14 days. Today's new words go up or down by ten; tomorrow the deck's own setting applies again.
+- **Short sets.** Reviews come in sets of 20 answers. Each ends with what you missed and what is left today.
+  A set you leave halfway can be continued within half an hour.
+- **Made for one thumb.** Tap anywhere on a card for the answer, swipe from the left edge to go home,
+  and undo the last answer for up to a minute. In dark mode, cards drawn for white paper turn dark too.
 - **Look up and add words.** If a word is already in your deck, move it to the front of the new cards.
   If not, add a card on the spot.
-- **"I already know this."** One tap suspends a card, and a new one takes its place. A mis-tap can be undone for a few seconds.
+- **"I already know this."** One tap suspends a card, and if it was a new one, another takes its place.
 
 The interface is in Chinese for now.
 
@@ -101,6 +105,7 @@ HTTPS is required: the session cookie is `Secure`, and browsers only allow offli
 - Offline, button intervals for cards still being learned are estimates until the server answers.
 - A review handed in late keeps its timestamp, but its next interval counts from when the server receives it.
 - Type-in-the-answer cards show without the input box.
+- On iPhones with a Dynamic Island, iOS shows its audio player there for a moment at every word.
 
 ## Development
 

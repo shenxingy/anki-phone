@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 import requests
 from anki.collection import Collection
+from anki.errors import SyncError
 
 ROOT = Path(__file__).resolve().parent.parent
 WORDS = ["apple", "brave", "cloud", "dance", "eager", "flame", "grape", "honey"]
@@ -86,6 +87,16 @@ class World:
         col.decks.select(deck)
 
     def desktop_sync(self) -> str:
+        for _ in range(20):
+            try:
+                return self._desktop_sync()
+            except SyncError as exc:  # the phone's side was syncing that very moment; a person would press Sync again
+                if "one copy" not in str(exc):
+                    raise
+                time.sleep(0.25)
+        raise AssertionError("the sync server stayed busy")
+
+    def _desktop_sync(self) -> str:
         import json
 
         conf = json.loads((self.data / "secrets.json").read_text())

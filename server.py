@@ -27,7 +27,7 @@ import subprocess
 import sys
 import time
 import urllib.request
-from collections import deque
+from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -206,10 +206,16 @@ class Phone:
             deck = current if current in ids else int(busiest["id"]) if busiest else None
         cards: list[dict] = []
         styles: list[str] = []  # cards of one type share theirs, and it can be far bigger than the card
-        new_left = 0
+        new_left = tomorrow = 0
         if deck is not None:
             dids = ids2str(self.col.decks.deck_and_child_ids(deck))
             new_left = self.col.db.scalar(f"select count() from cards where queue = 0 and did in {dids}")
+            tomorrow = self.col.db.scalar(
+                f"select count() from cards where did in {dids} and (queue in (2, 3) and due = ? or queue = 1 and due >= ?)",
+                self.col.sched.today + 1, self.col.sched.day_cutoff,
+            )
+            day_began = (self.col.sched.day_cutoff - 86400) * 1000
+            seen_today = set(self.col.db.list("select cid from revlog where type < 4 and id >= ?", day_began))
             self.col.decks.select(deck)
             queued = self.col.sched.get_queued_cards(fetch_limit=limit)
             kinds = {0: "new", 1: "learn", 2: "review"}
@@ -220,6 +226,7 @@ class Phone:
                     styles.append(css)
                 payload["style"] = styles.index(css)
                 payload["kind"] = kinds.get(item.queue, "review")
+                payload["today"] = item.card.id in seen_today
                 if payload["kind"] == "learn" and item.card.due > 1_000_000_000:
                     payload["due_at"] = item.card.due * 1000
                 cards.append(payload)
@@ -240,34 +247,46 @@ class Phone:
             "cards": cards,
             "styles": styles,
             "new_left": new_left,
+            "tomorrow": tomorrow,
             "fetched_at": int(time.time() * 1000),
         }
 
     def progress(self) -> dict:
+        """Words per day, and how long a word takes this person, so the phone can say minutes and not just cards."""
         ends = self.col.sched.day_cutoff
-        rows = self.col.db.all(  # one row per day with reviews, 0 = today
-            "select (? - id / 1000) / 86400 as ago, count() from revlog where type < 4 group by ago order by ago", ends - 1
+        rows = self.col.db.all(  # one row per word and day of the last 14; day 0 is today
+            "select (? - r.id / 1000) / 86400 as ago, (? - f.first / 1000) / 86400, count(), sum(r.time) from revlog r "
+            "join (select cid, min(id) as first from revlog where type < 4 group by cid) f on f.cid = r.cid "
+            "where r.type < 4 and r.id >= ? group by r.cid, ago",
+            ends - 1, ends - 1, (ends - 14 * 86400) * 1000,
         )
-        days = dict(rows)
-        streak, ago = 0, 0 if days.get(0) else 1  # today still counts as open until it ends
-        while days.get(ago):
-            streak, ago = streak + 1, ago + 1
+        days = Counter(ago for ago, *_ in rows)
+        today = [r for r in rows if r[0] == 0]
+
+        def seconds(some: list, per_answer: bool = False, usual: float = 8) -> float:
+            count = sum(r[2] for r in some) if per_answer else len(some)
+            return sum(r[3] for r in some) / count / 1000 if count >= 20 else usual
+
         return {
             "day_ends": ends * 1000,
-            "done_today": days.get(0, 0),
-            "new_today": self.col.db.scalar(
-                "select count() from (select min(id) as first from revlog where type < 4 group by cid) where first >= ?",
-                (ends - 86400) * 1000,
-            ),
-            "week": [days.get(ago, 0) for ago in range(6, -1, -1)],
-            "streak": streak,
+            "words_today": len(today),
+            "new_today": sum(first == 0 for _, first, *_ in today),
+            "ms_today": sum(r[3] for r in today),
+            "week": [days[ago] for ago in range(6, -1, -1)],
+            "pace": {  # seconds: a word on its first day, a word on a later day, a single answer
+                "new": seconds([r for r in rows if r[0] == r[1]], usual=30),
+                "review": seconds([r for r in rows if r[0] < r[1]]),
+                "answer": seconds(rows, per_answer=True),
+            },
         }
 
     def card(self, cid: int, states=None) -> dict:
         card = self.col.get_card(cid)
         out = card.render_output()
+        name = card.note().fields[card.note_type()["sortf"]]
         return {
             "id": str(cid),
+            "word": html.unescape(re.sub(r"\[sound:[^\]]*\]|<[^>]*>", "", name)).strip()[:60],
             "ord": card.ord + 1,
             "css": self._inline_css(card.note_type()["css"]),
             "q": self._inline_html(out.question_text),
@@ -417,9 +436,11 @@ class Phone:
         return {"status": "ok"}
 
     def _more(self, op: dict) -> dict:
-        """Raise today's limit of new cards; tomorrow it is back to the deck's own setting."""
+        """Raise or lower today's limit of new cards; tomorrow it is back to the deck's own setting."""
+        if int(op["at"]) < (self.col.sched.day_cutoff - 86400) * 1000:
+            return {"status": "superseded"}  # handed in late: it was about a day that is over
         self.col.decks.select(int(op["deck"]))
-        self.col.sched.extend_limits(max(1, min(int(op["count"]), 50)), 0)
+        self.col.sched.extend_limits(max(-100, min(int(op["count"]), 100)), 0)
         return {"status": "ok"}
 
     def _add(self, op: dict) -> dict:
