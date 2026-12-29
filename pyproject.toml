@@ -1,0 +1,23 @@
+[project]
+name = "anki-phone"
+version = "0.1.0"
+description = "Review your own Anki collection from a phone browser, offline included."
+readme = "README.md"
+license = "AGPL-3.0-or-later"
+requires-python = ">=3.13"
+dependencies = [
+    "anki==25.9.4",
+    "starlette>=1.11.2",
+    "uvicorn>=0.58.0",
+]
+
+[dependency-groups]
+dev = [
+    "playwright>=1.66.1",
+    "pytest>=9.2.0",
+    "pytest-xdist>=3.9.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q -n 5"

@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>背单词</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<link rel="icon" href="/icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="背单词">
+<meta name="theme-color" content="#f6f4ef" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#171816" media="(prefers-color-scheme: dark)">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<form id="login" class="screen center" hidden>
+  <h1>背单词</h1>
+  <input id="password" type="password" autocomplete="current-password" placeholder="密码" aria-label="密码" required>
+  <button class="primary">进入</button>
+  <p id="login-error" class="error" role="alert"></p>
+</form>
+
+<div id="app" class="screen" hidden>
+  <header>
+    <select id="deck" aria-label="选择牌组"></select>
+    <span id="counts" aria-label="剩余：新词、学习中、复习"></span>
+    <button id="undo" class="icon" aria-label="撤销上一张" disabled>↩</button>
+    <button id="open-add" class="icon" aria-label="查词或加卡">＋</button>
+  </header>
+  <p id="notice" role="status" hidden></p>
+
+  <main>
+    <iframe id="card" title="卡片" sandbox="allow-scripts" hidden></iframe>
+    <div id="done" class="center" hidden>
+      <h2 id="done-title"></h2>
+      <p id="done-text"></p>
+      <button id="reload" class="secondary">再看看有没有新的</button>
+    </div>
+  </main>
+
+  <footer id="controls" hidden>
+    <div class="tools">
+      <button id="known" class="quiet">早就会，别再出现</button>
+      <button id="play" class="quiet">▶ 发音</button>
+    </div>
+    <button id="show" class="primary">显示答案</button>
+    <div id="ratings" hidden>
+      <button data-rating="0" class="again"><b>忘了</b><small></small></button>
+      <button data-rating="1" class="hard"><b>吃力</b><small></small></button>
+      <button data-rating="2" class="good"><b>记得</b><small></small></button>
+      <button data-rating="3" class="easy"><b>轻松</b><small></small></button>
+    </div>
+  </footer>
+</div>
+
+<dialog id="add">
+  <form id="lookup">
+    <input id="word" placeholder="输入一个生词" aria-label="生词" autocapitalize="off" autocomplete="off" required>
+    <button class="primary">查</button>
+    <button type="button" id="close-add" class="icon" aria-label="关闭">✕</button>
+  </form>
+  <iframe id="preview" title="词条" sandbox="allow-scripts" hidden></iframe>
+  <button id="promote" class="primary" hidden>排到新词最前面</button>
+  <form id="new-card" hidden>
+    <textarea id="back" rows="4" placeholder="词表里没有这个词。写上意思或你看到的那句话" aria-label="背面"></textarea>
+    <button class="primary">加进我的生词</button>
+  </form>
+  <p id="add-status" role="status"></p>
+</dialog>
+
+<script src="/app.js"></script>
+</body>
+</html>
