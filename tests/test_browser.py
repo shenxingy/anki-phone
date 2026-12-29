@@ -1,8 +1,11 @@
 """The whole trip in WebKit (Safari's engine) at iPhone size, including a dead server."""
 
+import os
 import re
+import signal
 
 import pytest
+from conftest import ROOT
 from playwright.sync_api import expect, sync_playwright
 from test_server import desktop_reviews
 
@@ -64,7 +67,7 @@ def test_typing_the_code_instead_of_opening_the_link(world):
 
 def test_offline_reviews_survive_a_reload_and_arrive_later(page, world):
     page.evaluate("navigator.serviceWorker.ready")
-    page.wait_for_function("caches.open('shell-1').then(c => c.match('/app.js')).then(Boolean)")
+    page.wait_for_function("caches.open('shell-2').then(c => c.match('/')).then(Boolean)")
     page.reload()
     expect(page.locator("#show")).to_be_visible()
     world.stop()
@@ -107,6 +110,55 @@ def test_the_end_of_the_day_says_so_and_offers_more(page, world):
     expect(page.locator("#done-text")).to_contain_text("今天复习了 2 次")
     page.click("#more")
     expect(page.locator("#counts .new")).to_have_text("6")
+
+
+def test_an_open_app_picks_up_a_new_version(page, world):
+    page.evaluate("navigator.serviceWorker.ready")
+    old = page.evaluate("document.documentElement.dataset.version")
+    page.evaluate("window.sameOldPage = true")
+    world.stop()
+    world.static_copy().joinpath("app.js").write_text((ROOT / "static/app.js").read_text() + "\nwindow.isNew = true;\n")
+    world.start()
+    page.evaluate("load()")  # what the app does by itself when it returns to the screen
+    page.wait_for_function("window.isNew === true")
+    expect(page.locator("#show")).to_be_visible()
+    assert page.evaluate("document.documentElement.dataset.version") != old
+    assert page.evaluate("window.sameOldPage") is None
+
+
+def test_an_old_page_from_a_cache_does_not_reload_for_ever(page):
+    page.evaluate("sessionStorage.clear()")
+    page.add_init_script("""
+        if (self === top) {  // not in the sandboxed card
+          document.addEventListener("readystatechange", () => { document.documentElement.dataset.version = "stale"; });
+          sessionStorage.opened = Number(sessionStorage.opened || 0) + 1;
+        }
+    """)
+    page.reload()
+    expect(page.locator("#show")).to_be_visible()
+    page.wait_for_timeout(1500)
+    assert page.evaluate("Number(sessionStorage.opened)") == 2  # the reload above, and one try at renewing
+    expect(page.locator("#show")).to_be_visible()
+
+
+def test_a_connection_that_hangs_gives_up_and_can_be_retried(page, world):
+    os.kill(world.proc.pid, signal.SIGSTOP)  # accepts connections, never answers
+    try:
+        page.evaluate("finish('checking'); void load()")
+        expect(page.locator("#reload")).to_be_hidden()
+        expect(page.locator("#notice")).to_contain_text("没连上服务器", timeout=20_000)
+        expect(page.locator("#show")).to_be_visible()  # the saved cards are still there
+    finally:
+        os.kill(world.proc.pid, signal.SIGCONT)
+    page.evaluate("load()")
+    expect(page.locator("#notice")).to_be_hidden()
+
+
+def test_coming_back_to_a_finished_day_looks_again(page, world):
+    page.evaluate("queue = []; waiting = []; finish('done')")
+    expect(page.locator("#done")).to_be_visible()
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    expect(page.locator("#show")).to_be_visible()
 
 
 def test_look_up_promote_and_add(page, world):

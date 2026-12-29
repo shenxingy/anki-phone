@@ -1,9 +1,10 @@
 // Keeps the app itself available offline. Cards and audio are cached by app.js.
-const SHELL = "shell-1";
-const FILES = ["/", "/app.js", "/style.css", "/manifest.webmanifest", "/icon-180.png"];
+// The server puts the script and the styles inside "/", so the page is always one version.
+const SHELL = "shell-2";
+const FILES = ["/", "/manifest.webmanifest", "/icon-180.png"];
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(SHELL).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
+  event.waitUntil(caches.open(SHELL).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: "reload" })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener("activate", (event) => {

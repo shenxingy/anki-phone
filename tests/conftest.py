@@ -1,6 +1,7 @@
 """Runs the real server and a real "desktop" collection against each other, with a made-up deck."""
 
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -60,6 +61,12 @@ class World:
             self.proc.terminate()
             self.proc.wait(15)
             self.proc = None
+
+    def static_copy(self) -> Path:
+        """Files the next start() serves instead of the repository's, to act out a new release."""
+        copy = shutil.copytree(ROOT / "static", self.tmp / "static")
+        self.env["ANKI_PHONE_STATIC"] = str(copy)
+        return copy
 
     def close(self) -> None:
         self.stop()

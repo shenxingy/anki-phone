@@ -44,7 +44,7 @@ from starlette.routing import Route
 log = logging.getLogger("anki-phone")
 
 ROOT = Path(__file__).resolve().parent
-STATIC = ROOT / "static"
+STATIC = Path(os.environ.get("ANKI_PHONE_STATIC", ROOT / "static")).resolve()
 DATA = Path(os.environ.get("ANKI_PHONE_DATA", ROOT / "data")).resolve()
 PORT = int(os.environ.get("ANKI_PHONE_PORT", "8088"))
 SYNC_PORT = int(os.environ.get("ANKI_PHONE_SYNC_PORT", "8090"))
@@ -458,7 +458,8 @@ async def get_batch(request: Request) -> Response:
     deck = request.query_params.get("deck", "")
     limit = min(int(request.query_params.get("limit", 100)), 300)
     phone = request.app.state.phone
-    return JSONResponse(await on_worker(request, phone.batch, int(deck) if deck.isdigit() else None, limit))
+    batch = await on_worker(request, phone.batch, int(deck) if deck.isdigit() else None, limit)
+    return JSONResponse({**batch, "version": request.app.state.version})
 
 
 @guarded
@@ -486,8 +487,26 @@ async def get_media(request: Request) -> Response:
     return FileResponse(path, headers=headers)
 
 
+def build_page() -> tuple[str, str]:
+    """The app as one file, so no cache on the way can pair a new page with an old script."""
+    text = (STATIC / "index.html").read_text("utf8")
+    for tag, name, inline in (
+        ('<link rel="stylesheet" href="/style.css">', "style.css", "<style>\n{}</style>"),
+        ('<script src="/app.js"></script>', "app.js", "<script>\n{}</script>"),
+    ):
+        assert tag in text, tag
+        text = text.replace(tag, inline.format((STATIC / name).read_text("utf8")))
+    version = hashlib.sha256(text.encode()).hexdigest()[:12]
+    return text.replace('<html lang="zh-CN">', f'<html lang="zh-CN" data-version="{version}">'), version
+
+
+async def index(request: Request) -> Response:
+    headers = {"Cache-Control": "no-cache", "Content-Security-Policy": CSP, "Referrer-Policy": "no-referrer"}
+    return Response(request.app.state.page, headers=headers, media_type="text/html")
+
+
 async def static(request: Request) -> Response:
-    name = request.path_params.get("name") or "index.html"
+    name = request.path_params["name"]
     path = (STATIC / name).resolve()
     if path.parent != STATIC or not path.is_file():
         return Response(status_code=404)
@@ -533,6 +552,7 @@ async def lifespan(app: Starlette):
     os.umask(0o077)
     conf = json.loads((DATA / "secrets.json").read_text())
     app.state.conf = conf
+    app.state.page, app.state.version = build_page()
     app.state.pool = pool = ThreadPoolExecutor(1)
     server = start_sync_server(conf)
     loop = asyncio.get_running_loop()
@@ -556,7 +576,7 @@ app = Starlette(
         Route("/api/lookup", get_lookup),
         Route("/api/ops", post_ops, methods=["POST"]),
         Route("/media/{name}", get_media),
-        Route("/", static),
+        Route("/", index),
         Route("/{name}", static),
     ],
 )

@@ -8,6 +8,7 @@ const store = {
   set(key, value) { localStorage.setItem(key, JSON.stringify(value)); },
 };
 const UNDO_MS = 5000;
+const PATIENCE_MS = 15_000;  // a phone coming back from sleep can hold a dead connection for minutes
 const BATCH_KEY = "/_batch";
 
 let outbox = store.get("outbox", []);
@@ -29,7 +30,7 @@ async function api(path, body) {
   const init = body === undefined ? {} : {
     method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json", "x-app": "1" },
   };
-  const res = await fetch("/api/" + path, init);
+  const res = await fetch("/api/" + path, { ...init, signal: AbortSignal.timeout(PATIENCE_MS) });
   const data = await res.json().catch(() => ({}));
   if (res.status === 401) { screen("login"); throw new Error("login"); }
   if (!res.ok) throw new Error(data.error || "HTTP " + res.status);
@@ -75,7 +76,7 @@ async function load(deck = store.get("deck", "")) {
   try {
     await flush(true);
     batch = await api(`batch?deck=${encodeURIComponent(deck)}`);
-    if (turn !== loads) return;
+    if (turn !== loads || renew(batch.version)) return;
     const cache = await caches.open("data");
     await cache.put(BATCH_KEY, new Response(JSON.stringify(batch)));
     store.set("seen", {});
@@ -103,6 +104,15 @@ async function load(deck = store.get("deck", "")) {
   screen("app");
   if (queue.length || waiting.length) next();
   else finish(offline ? "offline" : batch.sync === "waiting_for_desktop" ? "empty" : "done", batch.new_left);
+}
+
+// A phone keeps an app open for days, so a new version has to bring itself in.
+// Once per version: with a bad connection the old page may come back, and that must not loop.
+function renew(version) {
+  if (version === document.documentElement.dataset.version || sessionStorage.getItem("renewed") === version) return false;
+  sessionStorage.setItem("renewed", version);
+  location.reload();
+  return true;
 }
 
 // ── reviewing ───────────────────────────────────────────────────────────────
@@ -372,6 +382,7 @@ window.addEventListener("online", flushQuietly);
 let hiddenAt = 0;
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) { hiddenAt = Date.now(); flush(true).catch(() => {}); }
+  else if (!$("#app").hidden && !current) { finish("checking"); load(); }
   else if (!$("#app").hidden && Date.now() - hiddenAt > 10 * 60_000) load();
 });
 
